@@ -20,6 +20,34 @@ def _write_tone(path: Path, seconds: float = 1.0, rate: int = 24000) -> None:
         w.writeframes(bytes(frames))
 
 
+def _write_two_phrases_with_internal_pause(path: Path, rate: int = 24000) -> None:
+    # 0.20 s edge silence + 0.65 s speech + 0.55 s internal silence +
+    # 0.65 s speech + 0.20 s edge silence = 2.25 s total.
+    spans = [
+        (0.20, False),
+        (0.65, True),
+        (0.55, False),
+        (0.65, True),
+        (0.20, False),
+    ]
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        frames = bytearray()
+        sample_i = 0
+        for seconds, tone in spans:
+            for _ in range(int(seconds * rate)):
+                if tone:
+                    t = sample_i / rate
+                    amp = int(8000 * math.sin(2 * math.pi * 440 * t))
+                else:
+                    amp = 0
+                frames.extend(struct.pack("<h", amp))
+                sample_i += 1
+        w.writeframes(bytes(frames))
+
+
 def test_trim_and_tempo(tmp_path: Path) -> None:
     src = tmp_path / "src.wav"
     trimmed = tmp_path / "trimmed.wav"
@@ -34,3 +62,16 @@ def test_trim_and_tempo(tmp_path: Path) -> None:
     d2 = wav_duration(fast)
     assert d2 < d1
     assert abs(d2 - d1 / 1.25) < 0.12
+
+
+def test_trim_preserves_internal_pause_and_second_phrase(tmp_path: Path) -> None:
+    src = tmp_path / "two_phrases.wav"
+    trimmed = tmp_path / "two_phrases_trimmed.wav"
+    _write_two_phrases_with_internal_pause(src)
+
+    trim_edge_silence(src, trimmed)
+    duration = wav_duration(trimmed)
+
+    # Only ~0.4 s of edge silence may disappear. The 0.55 s pause in the middle
+    # and the complete second phrase must still exist, so the result stays ~1.85 s.
+    assert 1.70 < duration < 2.05
