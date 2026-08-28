@@ -106,11 +106,25 @@ def _mux(video: str | Path, dub_wav: str | Path, output: str | Path, original_db
 
 
 def mux_video(video: str | Path, dub_wav: str | Path, output: str | Path, original_db: float | None) -> None:
-    try:
-        _mux(video, dub_wav, output, original_db, reencode=False)
-    except MediaError:
-        # Some source codecs cannot be copied into MP4. Re-encode only as fallback.
-        _mux(video, dub_wav, output, original_db, reencode=True)
+    errors: list[Exception] = []
+    for reencode in (False, True):
+        try:
+            _mux(video, dub_wav, output, original_db, reencode=reencode)
+            return
+        except MediaError as exc:
+            errors.append(exc)
+
+    if original_db is not None:
+        # Most commonly this means the source video has no 0:a stream.
+        # Fall back to Czech-only audio instead of failing the whole job.
+        for reencode in (False, True):
+            try:
+                _mux(video, dub_wav, output, original_db=None, reencode=reencode)
+                return
+            except MediaError as exc:
+                errors.append(exc)
+
+    raise MediaError(str(errors[-1]) if errors else "Video se nepodařilo sestavit.")
 
 
 def safe_rmtree(path: str | Path) -> None:
