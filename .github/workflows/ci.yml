@@ -22,7 +22,7 @@ jobs:
       - name: Compile
         run: python -m compileall -q app.py dubber
       - name: Tests
-        run: pytest -q
+        run: python -m pytest -q
 
   build-windows:
     needs: test
