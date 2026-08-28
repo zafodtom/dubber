@@ -5,7 +5,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Callable
 
-from .media import build_dub_track, change_tempo, mux_video, trim_edge_silence, wav_duration
+from .media import MediaError, build_dub_track, change_tempo, mux_video, trim_edge_silence, wav_duration
 from .models import DubbingSegment
 from .openai_service import OpenAIService
 from .subtitles import build_groups, parse_srt, read_transcript, write_srt
@@ -36,7 +36,8 @@ class DubberPipeline:
         transcript_en_path: str | None,
         transcript_cz_path: str | None,
     ) -> tuple[list[DubbingSegment], str]:
-        self.log("Načítám a seskupuji titulky…")
+        self.progress(2)
+        self.log("Načítám a seskupuji titulky do přirozených mluvených úseků…")
         en = parse_srt(en_srt)
         if not en:
             raise ValueError("Anglické SRT neobsahuje žádné čitelné titulky.")
@@ -49,7 +50,7 @@ class DubberPipeline:
         self.log(f"Připraveno {len(segments)} mluvených úseků. Analyzuji styl videa…")
         voice_instruction = self.ai.analyze_voice(transcript_en, transcript_cz, segments)
         self.progress(14)
-        self.log("Upravuji české texty pro dabing a dostupné časování…")
+        self.log("Upravuji české texty pro dabing, návaznost a dostupné časování…")
         self.ai.polish_segments(segments, transcript_en, transcript_cz, log=self.log)
         self.progress(25)
         return segments, voice_instruction
@@ -74,6 +75,7 @@ class DubberPipeline:
         (out_dir / f"{stem}_voice_instruction.txt").write_text(voice_instruction, encoding="utf-8")
 
         total = max(1, len(segments))
+        self.progress(26)
         for i, seg in enumerate(segments):
             self.log(f"TTS {i + 1}/{total}: {seg.czech_text[:75]}")
             next_start = segments[i + 1].start if i + 1 < len(segments) else seg.end + 0.7
@@ -110,7 +112,8 @@ class DubberPipeline:
             seg.audio_path = str(final_audio)
             seg.audio_duration = wav_duration(final_audio)
             seg.speed = factor
-            self.progress(25 + int(55 * (i + 1) / total))
+            # TTS occupies 26–82 % of the full task.
+            self.progress(26 + int(56 * (i + 1) / total))
 
         # Text may have been shortened during TTS fitting; save the final version.
         write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
@@ -124,21 +127,29 @@ class DubberPipeline:
             json.dumps(project_data, ensure_ascii=False, indent=2), encoding="utf-8"
         )
 
+        self.progress(84)
         self.log("Skládám českou zvukovou stopu…")
         dub_track = out_dir / f"{stem}_CZ_dubbing.wav"
         build_dub_track(segments, dub_track)
-        self.progress(88)
+        self.progress(90)
 
-        self.log("Vytvářím výsledné MP4…")
+        self.log("Vytvářím hlavní výsledné MP4…")
         final_mix = out_dir / f"{stem}_CZ_dubbed.mp4"
         mux_video(video, dub_track, final_mix, original_db=original_db)
         result = {"mixed_video": str(final_mix), "audio": str(dub_track)}
+        self.progress(96)
 
         if generate_cz_only:
+            self.log("Vytvářím doplňkovou variantu pouze s českým hlasem…")
             cz_only = out_dir / f"{stem}_CZ_only.mp4"
-            mux_video(video, dub_track, cz_only, original_db=None)
-            result["cz_only_video"] = str(cz_only)
+            try:
+                mux_video(video, dub_track, cz_only, original_db=None)
+                result["cz_only_video"] = str(cz_only)
+            except MediaError as exc:
+                # The primary mixed result is already valid. Optional output must not
+                # make the whole job look failed/stuck near completion.
+                self.log(f"Varování: CZ-only variantu se nepodařilo vytvořit: {exc}")
 
         self.progress(100)
-        self.log("Hotovo.")
+        self.log("Hotovo – hlavní výstup je dokončen.")
         return result
