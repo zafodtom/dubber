@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+build/
+dist/
+*.spec
+
+# IDE
+.idea/
+.vscode/
+
+# Local settings / secrets
+.env
+.env.*
+settings.json
+*.key
+
+# Generated media and work files
+output/
+work/
+*.wav
+*.mp3
+*.mp4
+*.mkv
+*.mov
+*.aac
+*.flac
+
+# OS
+Thumbs.db
+.DS_Store
