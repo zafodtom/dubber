@@ -1,0 +1,28 @@
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+
+from dubber.gui import MainWindow
+
+
+def test_main_window_and_script_table() -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._fill_table([
+        {
+            "id": "000",
+            "start": 1.0,
+            "end": 4.0,
+            "source_text": "Hello.",
+            "draft_czech": "Ahoj.",
+            "czech_text": "Ahoj.",
+            "delivery": "Natural.",
+            "audio_path": "",
+            "audio_duration": 0.0,
+            "speed": 1.0,
+        }
+    ])
+    assert window.table.rowCount() == 1
+    assert window.table.item(0, 4).text() == "Ahoj."
+    window.close()
