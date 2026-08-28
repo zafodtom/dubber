@@ -35,12 +35,16 @@ def wav_duration(path: str | Path) -> float:
 
 
 def trim_edge_silence(src: str | Path, dst: str | Path) -> None:
-    # Removes only leading/trailing silence, not pauses inside a sentence.
-    filt = (
-        "silenceremove="
-        "start_periods=1:start_duration=0.04:start_threshold=-45dB:"
-        "stop_periods=1:stop_duration=0.12:stop_threshold=-45dB"
-    )
+    """Remove silence only from the beginning and end of a TTS clip.
+
+    Important: never use ``stop_periods=1`` here. In FFmpeg's silenceremove
+    that can stop output at the first sufficiently long silent pause inside the
+    sentence, which truncates perfectly valid speech. We trim the start, reverse
+    the stream, trim the (original) end as a start, then reverse it back. Internal
+    pauses are therefore preserved byte-for-byte in time order.
+    """
+    start_trim = "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-45dB"
+    filt = f"{start_trim},areverse,{start_trim},areverse"
     _run(["-i", str(src), "-af", filt, "-c:a", "pcm_s16le", str(dst)])
 
 
