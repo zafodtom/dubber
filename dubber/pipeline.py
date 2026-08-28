@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from pathlib import Path
+from typing import Callable
+
+from .media import build_dub_track, change_tempo, mux_video, trim_edge_silence, wav_duration
+from .models import DubbingSegment
+from .openai_service import OpenAIService
+from .subtitles import build_groups, parse_srt, read_transcript, write_srt
+
+LogFn = Callable[[str], None]
+ProgressFn = Callable[[int], None]
+
+
+class DubberPipeline:
+    def __init__(
+        self,
+        api_key: str,
+        text_model: str,
+        tts_model: str,
+        voice: str,
+        log: LogFn | None = None,
+        progress: ProgressFn | None = None,
+    ) -> None:
+        self.ai = OpenAIService(api_key, text_model=text_model, tts_model=tts_model)
+        self.voice = voice
+        self.log = log or (lambda _: None)
+        self.progress = progress or (lambda _: None)
+
+    def prepare(
+        self,
+        en_srt: str,
+        cz_srt: str | None,
+        transcript_en_path: str | None,
+        transcript_cz_path: str | None,
+    ) -> tuple[list[DubbingSegment], str]:
+        self.log("Načítám a seskupuji titulky…")
+        en = parse_srt(en_srt)
+        if not en:
+            raise ValueError("Anglické SRT neobsahuje žádné čitelné titulky.")
+        cz = parse_srt(cz_srt) if cz_srt else []
+        segments = build_groups(en, cz)
+        transcript_en = read_transcript(transcript_en_path)
+        transcript_cz = read_transcript(transcript_cz_path)
+
+        self.progress(8)
+        self.log(f"Připraveno {len(segments)} mluvených úseků. Analyzuji styl videa…")
+        voice_instruction = self.ai.analyze_voice(transcript_en, transcript_cz, segments)
+        self.progress(14)
+        self.log("Upravuji české texty pro dabing a dostupné časování…")
+        self.ai.polish_segments(segments, transcript_en, transcript_cz, log=self.log)
+        self.progress(25)
+        return segments, voice_instruction
+
+    def render(
+        self,
+        video: str,
+        segments: list[DubbingSegment],
+        voice_instruction: str,
+        output_dir: str,
+        original_db: float = -22.0,
+        generate_cz_only: bool = True,
+    ) -> dict[str, str]:
+        out_dir = Path(output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stem = Path(video).stem
+        work = out_dir / f".{stem}_dubber_work"
+        audio_dir = work / "audio"
+        audio_dir.mkdir(parents=True, exist_ok=True)
+
+        write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
+        (out_dir / f"{stem}_voice_instruction.txt").write_text(voice_instruction, encoding="utf-8")
+
+        total = max(1, len(segments))
+        for i, seg in enumerate(segments):
+            self.log(f"TTS {i + 1}/{total}: {seg.czech_text[:75]}")
+            next_start = segments[i + 1].start if i + 1 < len(segments) else seg.end + 0.7
+            available = max(0.45, next_start - seg.start - 0.05)
+
+            # Up to two language-level shorten/regenerate attempts before changing tempo.
+            for attempt in range(3):
+                raw = audio_dir / f"{seg.id}_raw.wav"
+                trimmed = audio_dir / f"{seg.id}_trim.wav"
+                instructions = voice_instruction.strip()
+                if seg.delivery:
+                    instructions += f" Segment delivery: {seg.delivery}"
+                self.ai.synthesize(seg.czech_text, raw, self.voice, instructions)
+                trim_edge_silence(raw, trimmed)
+                duration = wav_duration(trimmed)
+
+                if duration <= available * 1.18 or attempt == 2:
+                    break
+                self.log(
+                    f"  Replika {seg.id} je dlouhá ({duration:.2f} s / {available:.2f} s), "
+                    "zkouším kratší formulaci…"
+                )
+                seg.czech_text = self.ai.shorten_segment(seg, target_seconds=available * 0.95)
+
+            final_audio = audio_dir / f"{seg.id}.wav"
+            factor = 1.0
+            if duration > available:
+                factor = duration / available
+                self.log(f"  Časové dorovnání repliky {seg.id}: {factor:.3f}×")
+                change_tempo(trimmed, final_audio, factor)
+            else:
+                final_audio.write_bytes(trimmed.read_bytes())
+
+            seg.audio_path = str(final_audio)
+            seg.audio_duration = wav_duration(final_audio)
+            seg.speed = factor
+            self.progress(25 + int(55 * (i + 1) / total))
+
+        # Text may have been shortened during TTS fitting; save the final version.
+        write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
+        project_data = {
+            "video": str(Path(video).resolve()),
+            "voice": self.voice,
+            "voice_instruction": voice_instruction,
+            "segments": [asdict(s) for s in segments],
+        }
+        (out_dir / f"{stem}_dubbing_project.json").write_text(
+            json.dumps(project_data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+        self.log("Skládám českou zvukovou stopu…")
+        dub_track = out_dir / f"{stem}_CZ_dubbing.wav"
+        build_dub_track(segments, dub_track)
+        self.progress(88)
+
+        self.log("Vytvářím výsledné MP4…")
+        final_mix = out_dir / f"{stem}_CZ_dubbed.mp4"
+        mux_video(video, dub_track, final_mix, original_db=original_db)
+        result = {"mixed_video": str(final_mix), "audio": str(dub_track)}
+
+        if generate_cz_only:
+            cz_only = out_dir / f"{stem}_CZ_only.mp4"
+            mux_video(video, dub_track, cz_only, original_db=None)
+            result["cz_only_video"] = str(cz_only)
+
+        self.progress(100)
+        self.log("Hotovo.")
+        return result
