@@ -7,6 +7,7 @@ from docx import Document
 from .models import SubtitleCue, DubbingSegment, ts_to_seconds
 
 _TIME_RE = re.compile(r"(?P<a>\d{2}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*(?P<b>\d{2}:\d{2}:\d{2}[,.]\d{3})")
+_SENTENCE_END_RE = re.compile(r"[.!?…][\"')\]]?$")
 
 
 def read_text_file(path: str | Path) -> str:
@@ -62,7 +63,6 @@ def _overlap_text(start: float, end: float, cues: list[SubtitleCue]) -> str:
         overlap = min(end, cue.end) - max(start, cue.start)
         if overlap > 0.05:
             parts.append(cue.text)
-    # Avoid repeated adjacent fragments.
     result: list[str] = []
     for part in parts:
         if not result or part != result[-1]:
@@ -71,14 +71,23 @@ def _overlap_text(start: float, end: float, cues: list[SubtitleCue]) -> str:
 
 
 def build_groups(en_cues: list[SubtitleCue], cz_cues: list[SubtitleCue] | None = None) -> list[DubbingSegment]:
-    """Group subtitle fragments into speech-sized utterances.
+    """Build natural speech turns rather than one TTS request per subtitle.
 
-    English timing is authoritative. We close a group after sentence punctuation,
-    a larger pause, or when one utterance becomes too long.
+    Subtitle files are optimized for reading, not speech synthesis. Short complete
+    subtitle sentences are therefore kept together when they belong to one speaking
+    turn. Hard pauses still split the turn, and turns are capped so timing remains
+    controllable.
     """
     cz_cues = cz_cues or []
     groups: list[DubbingSegment] = []
     buf: list[SubtitleCue] = []
+
+    # Tuned for conversational dubbing: mostly 6–14 second TTS turns.
+    target_min = 6.0
+    soft_max = 12.0
+    hard_max = 16.0
+    hard_pause = 1.55
+    soft_pause = 0.55
 
     def flush() -> None:
         if not buf:
@@ -92,18 +101,28 @@ def build_groups(en_cues: list[SubtitleCue], cz_cues: list[SubtitleCue] | None =
         ))
         buf.clear()
 
-    for cue in en_cues:
-        if buf:
-            prev = buf[-1]
-            gap = cue.start - prev.end
-            span = cue.end - buf[0].start
-            if gap >= 1.6 or span > 18.0:
-                flush()
-        buf.append(cue)
-        text = cue.text.rstrip()
-        span = cue.end - buf[0].start
-        if re.search(r"[.!?…][\"')\]]?$", text) and span >= 1.0:
+    for i, cue in enumerate(en_cues):
+        # A large pause before this cue always starts a new speaking turn.
+        if buf and cue.start - buf[-1].end >= hard_pause:
             flush()
+
+        buf.append(cue)
+        span = buf[-1].end - buf[0].start
+        next_cue = en_cues[i + 1] if i + 1 < len(en_cues) else None
+        next_gap = (next_cue.start - cue.end) if next_cue else 999.0
+        sentence_end = bool(_SENTENCE_END_RE.search(cue.text.rstrip()))
+
+        if next_cue is None:
+            flush()
+        elif next_gap >= hard_pause:
+            flush()
+        elif span >= hard_max:
+            flush()
+        elif sentence_end and span >= soft_max:
+            flush()
+        elif sentence_end and span >= target_min and next_gap >= soft_pause:
+            flush()
+
     flush()
     return groups
 
