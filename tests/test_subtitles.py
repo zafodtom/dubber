@@ -28,3 +28,21 @@ def test_parse_and_group_fragments(tmp_path: Path) -> None:
     assert "complete sentence" in groups[0].source_text
     assert "celá věta" in groups[0].draft_czech
     assert groups[1].id == "001"
+
+
+def test_short_adjacent_sentences_stay_in_one_speech_turn(tmp_path: Path) -> None:
+    en = tmp_path / "natural.en.srt"
+    en.write_text(
+        "1\n00:00:00,000 --> 00:00:02,000\nCome on.\n\n"
+        "2\n00:00:02,300 --> 00:00:04,400\nIt's just us here.\n\n"
+        "3\n00:00:04,700 --> 00:00:07,200\nNobody is coming over.\n\n"
+        "4\n00:00:09,000 --> 00:00:11,000\nNow try this.\n",
+        encoding="utf-8",
+    )
+    groups = build_groups(parse_srt(en))
+    assert len(groups) == 2
+    assert groups[0].start == 0.0
+    assert groups[0].end == 7.2
+    assert "Come on." in groups[0].source_text
+    assert "Nobody is coming over." in groups[0].source_text
+    assert groups[1].start == 9.0
