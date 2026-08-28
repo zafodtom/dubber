@@ -44,6 +44,8 @@ Describe: adult voice gender if evident from wording, intimacy/formality, confid
 pace, pauses, energy, and how commands/questions should sound. Keep it under 900 characters.
 Do not invent accents or character traits not supported by the text. Do not censor adult vocabulary.
 Avoid theatrical acting unless the source clearly demands it.
+Most importantly, instruct the TTS to keep ONE stable character, vocal placement, pace and energy
+across all independently generated clips so adjacent clips sound like a continuous recording.
 
 English context:
 {context}
@@ -59,12 +61,19 @@ Ending subtitle samples:
 """
         response = self.client.responses.create(model=self.text_model, input=prompt)
         data = self._json(response.output_text)
-        return str(data.get("voice_instruction", "Adult voice speaking natural Czech, conversational and clear."))
+        return str(data.get("voice_instruction", "Adult voice speaking natural Czech, conversational and clear. Keep one stable voice and pace across clips."))
 
     def polish_segments(self, segments: list[DubbingSegment], transcript_en: str = "", transcript_cz: str = "", log: LogFn | None = None) -> list[DubbingSegment]:
         log = log or (lambda _: None)
-        batches = [segments[i:i + 12] for i in range(0, len(segments), 12)]
+        batches = [segments[i:i + 8] for i in range(0, len(segments), 8)]
         for bi, batch in enumerate(batches, 1):
+            batch_start = segments.index(batch[0])
+            context_start = max(0, batch_start - 2)
+            context_end = min(len(segments), batch_start + len(batch) + 2)
+            local_context = [
+                {"id": s.id, "english": s.source_text, "draft_czech": s.draft_czech}
+                for s in segments[context_start:context_end]
+            ]
             payload = [
                 {
                     "id": s.id,
@@ -75,22 +84,31 @@ Ending subtitle samples:
                 for s in batch
             ]
             prompt = f"""
-You are a professional Czech dubbing editor. Rewrite/translate each subtitle group into natural SPOKEN Czech.
+You are a professional Czech dubbing editor. Rewrite/translate each speech turn into natural SPOKEN Czech.
 The English text is the meaning source; existing Czech is only a draft and may be awkward or incorrect.
 Preserve tone, explicit adult terminology and intent when present. Do not sanitize or intensify it.
-Make each Czech line comfortably speakable inside its provided duration at a natural pace.
+Maintain continuity of person, grammatical gender, relationship, formality and recurring vocabulary across turns.
+Do NOT write subtitle-like fragments. Each output should sound like one naturally spoken turn that flows into
+its neighbours. Preserve interjections such as hmm/mhm only when they are clearly part of the performance,
+but do not overuse them or create a separate artificial sentence merely because the subtitle did.
+Make each Czech turn comfortably speakable inside its provided duration at a natural pace.
 Prefer concise colloquial Czech over literal translation. Never add facts.
+For delivery, return an empty string unless a genuinely important local change is required; the global TTS
+instruction should carry most of the performance so the voice remains stable between clips.
 Return strict JSON only:
-{{"segments":[{{"id":"000","text":"...","delivery":"short English TTS delivery cue"}}]}}
+{{"segments":[{{"id":"000","text":"...","delivery":""}}]}}
 Return every input id exactly once and do not change timings.
 
 Global English transcript context (may be empty):
-{transcript_en[:6500]}
+{transcript_en[:9000]}
 
 Global Czech transcript context (may be empty):
-{transcript_cz[:3500]}
+{transcript_cz[:5000]}
 
-Segments:
+Neighbouring context around this batch:
+{json.dumps(local_context, ensure_ascii=False)}
+
+Segments to rewrite:
 {json.dumps(payload, ensure_ascii=False)}
 """
             log(f"OpenAI: upravuji texty – dávka {bi}/{len(batches)}")
@@ -100,13 +118,14 @@ Segments:
             for s in batch:
                 item = by_id.get(s.id, {})
                 s.czech_text = str(item.get("text") or s.draft_czech or s.source_text).strip()
-                s.delivery = str(item.get("delivery") or "Natural, conversational delivery.").strip()
+                s.delivery = str(item.get("delivery") or "").strip()
         return segments
 
     def shorten_segment(self, segment: DubbingSegment, target_seconds: float) -> str:
         prompt = f"""
-Rewrite this Czech dubbing line so it preserves the same meaning and tone but can be spoken naturally in about
-{target_seconds:.2f} seconds. Keep explicit adult wording if present; do not sanitize or intensify it.
+Rewrite this Czech dubbing turn so it preserves the same meaning, tone, grammatical person and vocabulary,
+but can be spoken naturally in about {target_seconds:.2f} seconds. Keep it conversational, not subtitle-like.
+Keep explicit adult wording if present; do not sanitize or intensify it.
 Return strict JSON only: {{"text":"..."}}
 English source: {segment.source_text}
 Current Czech: {segment.czech_text}
