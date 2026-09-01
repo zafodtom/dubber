@@ -3,6 +3,8 @@ from __future__ import annotations
 import math
 import shutil
 import subprocess
+import tempfile
+import uuid
 import wave
 from pathlib import Path
 
@@ -35,14 +37,7 @@ def wav_duration(path: str | Path) -> float:
 
 
 def trim_edge_silence(src: str | Path, dst: str | Path) -> None:
-    """Remove silence only from the beginning and end of a TTS clip.
-
-    Important: never use ``stop_periods=1`` here. In FFmpeg's silenceremove
-    that can stop output at the first sufficiently long silent pause inside the
-    sentence, which truncates perfectly valid speech. We trim the start, reverse
-    the stream, trim the (original) end as a start, then reverse it back. Internal
-    pauses are therefore preserved byte-for-byte in time order.
-    """
+    """Remove silence only from the beginning and end of a TTS clip."""
     start_trim = "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-45dB"
     filt = f"{start_trim},areverse,{start_trim},areverse"
     _run(["-i", str(src), "-af", filt, "-c:a", "pcm_s16le", str(dst)])
@@ -69,19 +64,30 @@ def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path) -> N
         labels.append(f"[{label}]")
 
     filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0[dub]")
-    _run([
-        *args,
-        "-filter_complex", ";".join(filters),
-        "-map", "[dub]",
-        "-c:a", "pcm_s16le",
-        str(output_wav),
-    ])
+
+    # On Windows, putting a large filter graph directly into CreateProcess can
+    # overflow the command-line limit. Keep the command short and let FFmpeg
+    # read the graph from a temporary file instead.
+    script = Path(tempfile.gettempdir()) / f"dubber_filter_{uuid.uuid4().hex[:8]}.txt"
+    script.write_text(";".join(filters), encoding="utf-8")
+    try:
+        _run([
+            *args,
+            "-filter_complex_script", str(script),
+            "-map", "[dub]",
+            "-c:a", "pcm_s16le",
+            str(output_wav),
+        ])
+    finally:
+        try:
+            script.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _mux(video: str | Path, dub_wav: str | Path, output: str | Path, original_db: float | None, reencode: bool) -> None:
     video_codec = ["-c:v", "libx264", "-preset", "medium", "-crf", "18"] if reencode else ["-c:v", "copy"]
     if original_db is None:
-        # Pad the dubbed track with silence to the end of the video.
         filt = "[1:a]apad[dub]"
         args = [
             "-i", str(video), "-i", str(dub_wav),
@@ -119,8 +125,6 @@ def mux_video(video: str | Path, dub_wav: str | Path, output: str | Path, origin
             errors.append(exc)
 
     if original_db is not None:
-        # Most commonly this means the source video has no 0:a stream.
-        # Fall back to Czech-only audio instead of failing the whole job.
         for reencode in (False, True):
             try:
                 _mux(video, dub_wav, output, original_db=None, reencode=reencode)
