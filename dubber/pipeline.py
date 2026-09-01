@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import tempfile
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import Callable
 
-from .media import MediaError, build_dub_track, change_tempo, mux_video, trim_edge_silence, wav_duration
+from .media import MediaError, build_dub_track, change_tempo, mux_video, safe_rmtree, trim_edge_silence, wav_duration
 from .models import DubbingSegment
 from .openai_service import OpenAIService
 from .subtitles import build_groups, parse_srt, read_transcript, write_srt
@@ -67,9 +69,14 @@ class DubberPipeline:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         stem = Path(video).stem
-        work = out_dir / f".{stem}_dubber_work"
-        audio_dir = work / "audio"
+
+        # IMPORTANT on Windows: never include the (possibly very long) video stem
+        # in every temporary audio path. build_dub_track passes all segment paths
+        # to one FFmpeg process and CreateProcess has a finite command-line length.
+        work = Path(tempfile.gettempdir()) / f"dubber_{uuid.uuid4().hex[:8]}"
+        audio_dir = work / "a"
         audio_dir.mkdir(parents=True, exist_ok=True)
+        self.log(f"Pracovní audio: {work}")
 
         write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
         (out_dir / f"{stem}_voice_instruction.txt").write_text(voice_instruction, encoding="utf-8")
@@ -83,8 +90,8 @@ class DubberPipeline:
 
             # Up to two language-level shorten/regenerate attempts before changing tempo.
             for attempt in range(3):
-                raw = audio_dir / f"{seg.id}_raw.wav"
-                trimmed = audio_dir / f"{seg.id}_trim.wav"
+                raw = audio_dir / f"{seg.id}r.wav"
+                trimmed = audio_dir / f"{seg.id}t.wav"
                 instructions = voice_instruction.strip()
                 if seg.delivery:
                     instructions += f" Segment delivery: {seg.delivery}"
@@ -112,10 +119,8 @@ class DubberPipeline:
             seg.audio_path = str(final_audio)
             seg.audio_duration = wav_duration(final_audio)
             seg.speed = factor
-            # TTS occupies 26–82 % of the full task.
             self.progress(26 + int(56 * (i + 1) / total))
 
-        # Text may have been shortened during TTS fitting; save the final version.
         write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
         project_data = {
             "video": str(Path(video).resolve()),
@@ -146,10 +151,10 @@ class DubberPipeline:
                 mux_video(video, dub_track, cz_only, original_db=None)
                 result["cz_only_video"] = str(cz_only)
             except MediaError as exc:
-                # The primary mixed result is already valid. Optional output must not
-                # make the whole job look failed/stuck near completion.
                 self.log(f"Varování: CZ-only variantu se nepodařilo vytvořit: {exc}")
 
+        # Audio segments are no longer needed after the final track is assembled.
+        safe_rmtree(work)
         self.progress(100)
         self.log("Hotovo – hlavní výstup je dokončen.")
         return result
