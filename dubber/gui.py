@@ -268,7 +268,10 @@ class MainWindow(QMainWindow):
             vals = [s["id"], seconds_to_ts(s["start"]), seconds_to_ts(s["end"]), f"{s['end'] - s['start']:.2f}", s.get("czech_text", ""), s.get("delivery", "")]
             for c, value in enumerate(vals):
                 item = QTableWidgetItem(str(value))
-                if c < 4: item.setFlags(item.flags() & ~item.flags().ItemIsEditable)
+                if c < 4 or (c == 4 and s.get("locked_text", False)):
+                    item.setFlags(item.flags() & ~item.flags().ItemIsEditable)
+                    if c == 4 and s.get("locked_text", False):
+                        item.setToolTip("Text je převzat přesně z českého SRT a je uzamčen.")
                 self.table.setItem(r, c, item)
 
     def _render_clicked(self) -> None:
