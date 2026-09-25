@@ -10,7 +10,7 @@ from typing import Callable
 from .media import MediaError, build_dub_track, change_tempo, mux_video, safe_rmtree, trim_edge_silence, wav_duration
 from .models import DubbingSegment
 from .openai_service import OpenAIService
-from .subtitles import build_groups, parse_srt, read_transcript, write_srt
+from .subtitles import build_exact_czech_segments, build_groups, parse_srt, read_transcript, write_srt
 
 LogFn = Callable[[str], None]
 ProgressFn = Callable[[int], None]
@@ -39,12 +39,19 @@ class DubberPipeline:
         transcript_cz_path: str | None,
     ) -> tuple[list[DubbingSegment], str]:
         self.progress(2)
-        self.log("Načítám a seskupuji titulky do přirozených mluvených úseků…")
         en = parse_srt(en_srt)
         if not en:
             raise ValueError("Anglické SRT neobsahuje žádné čitelné titulky.")
+
         cz = parse_srt(cz_srt) if cz_srt else []
-        segments = build_groups(en, cz)
+        exact_czech = bool(cz)
+        if exact_czech:
+            self.log("České SRT nalezeno – používám přesný český text a jeho časování bez přepisování.")
+            segments = build_exact_czech_segments(cz, en)
+        else:
+            self.log("České SRT není zadáno – seskupuji anglické titulky pro automatický překlad…")
+            segments = build_groups(en)
+
         transcript_en = read_transcript(transcript_en_path)
         transcript_cz = read_transcript(transcript_cz_path)
 
@@ -52,9 +59,15 @@ class DubberPipeline:
         self.log(f"Připraveno {len(segments)} mluvených úseků. Analyzuji styl videa…")
         voice_instruction = self.ai.analyze_voice(transcript_en, transcript_cz, segments)
         self.progress(14)
-        self.log("Upravuji české texty pro dabing, návaznost a dostupné časování…")
-        self.ai.polish_segments(segments, transcript_en, transcript_cz, log=self.log)
-        self.progress(25)
+
+        if exact_czech:
+            self.log("Český text je uzamčen podle SRT; OpenAI jej nebude překládat, upravovat ani zkracovat.")
+            self.progress(25)
+        else:
+            self.log("Upravuji automaticky přeložené české texty pro dabing a návaznost…")
+            self.ai.polish_segments(segments, transcript_en, transcript_cz, log=self.log)
+            self.progress(25)
+
         return segments, voice_instruction
 
     def render(
@@ -70,9 +83,6 @@ class DubberPipeline:
         out_dir.mkdir(parents=True, exist_ok=True)
         stem = Path(video).stem
 
-        # IMPORTANT on Windows: never include the (possibly very long) video stem
-        # in every temporary audio path. build_dub_track passes all segment paths
-        # to one FFmpeg process and CreateProcess has a finite command-line length.
         work = Path(tempfile.gettempdir()) / f"dubber_{uuid.uuid4().hex[:8]}"
         audio_dir = work / "a"
         audio_dir.mkdir(parents=True, exist_ok=True)
@@ -85,33 +95,60 @@ class DubberPipeline:
         self.progress(26)
         for i, seg in enumerate(segments):
             self.log(f"TTS {i + 1}/{total}: {seg.czech_text[:75]}")
-            next_start = segments[i + 1].start if i + 1 < len(segments) else seg.end + 0.7
-            available = max(0.45, next_start - seg.start - 0.05)
 
-            # Up to two language-level shorten/regenerate attempts before changing tempo.
-            for attempt in range(3):
-                raw = audio_dir / f"{seg.id}r.wav"
-                trimmed = audio_dir / f"{seg.id}t.wav"
-                instructions = voice_instruction.strip()
-                if seg.delivery:
-                    instructions += f" Segment delivery: {seg.delivery}"
+            next_start = segments[i + 1].start if i + 1 < len(segments) else None
+            own_window = max(0.45, seg.end - seg.start)
+
+            if seg.locked_text:
+                # Exact-CZ mode: respect the subtitle's own window first, but allow
+                # at most 0.60 s of a real gap before the next subtitle. This avoids
+                # unnecessary robotic speeding while keeping subsequent cues aligned.
+                if next_start is None:
+                    extra_gap = 0.35
+                else:
+                    extra_gap = min(0.60, max(0.0, next_start - seg.end))
+                available = max(0.45, own_window + extra_gap - 0.03)
+            else:
+                hard_end = next_start if next_start is not None else seg.end + 0.70
+                available = max(0.45, hard_end - seg.start - 0.05)
+
+            raw = audio_dir / f"{seg.id}r.wav"
+            trimmed = audio_dir / f"{seg.id}t.wav"
+            instructions = voice_instruction.strip()
+            if seg.delivery:
+                instructions += f" Segment delivery: {seg.delivery}"
+
+            if seg.locked_text:
+                # Never rewrite exact Czech subtitles. Generate once, preserve every
+                # word, then solve an overlong clip only by changing its tempo.
                 self.ai.synthesize(seg.czech_text, raw, self.voice, instructions)
                 trim_edge_silence(raw, trimmed)
                 duration = wav_duration(trimmed)
+            else:
+                # Automatic-translation mode may still shorten wording before tempo
+                # correction, because no user-provided Czech script is being locked.
+                for attempt in range(3):
+                    self.ai.synthesize(seg.czech_text, raw, self.voice, instructions)
+                    trim_edge_silence(raw, trimmed)
+                    duration = wav_duration(trimmed)
 
-                if duration <= available * 1.18 or attempt == 2:
-                    break
-                self.log(
-                    f"  Replika {seg.id} je dlouhá ({duration:.2f} s / {available:.2f} s), "
-                    "zkouším kratší formulaci…"
-                )
-                seg.czech_text = self.ai.shorten_segment(seg, target_seconds=available * 0.95)
+                    if duration <= available * 1.18 or attempt == 2:
+                        break
+                    self.log(
+                        f"  Replika {seg.id} je dlouhá ({duration:.2f} s / {available:.2f} s), "
+                        "zkouším kratší formulaci…"
+                    )
+                    seg.czech_text = self.ai.shorten_segment(seg, target_seconds=available * 0.95)
 
             final_audio = audio_dir / f"{seg.id}.wav"
             factor = 1.0
             if duration > available:
                 factor = duration / available
-                self.log(f"  Časové dorovnání repliky {seg.id}: {factor:.3f}×")
+                mode = "přesný CZ text – pouze tempo" if seg.locked_text else "časové dorovnání"
+                self.log(
+                    f"  {mode}: {duration:.2f} s -> {available:.2f} s "
+                    f"({factor:.3f}×, text beze změny)"
+                )
                 change_tempo(trimmed, final_audio, factor)
             else:
                 final_audio.write_bytes(trimmed.read_bytes())
@@ -153,7 +190,6 @@ class DubberPipeline:
             except MediaError as exc:
                 self.log(f"Varování: CZ-only variantu se nepodařilo vytvořit: {exc}")
 
-        # Audio segments are no longer needed after the final track is assembled.
         safe_rmtree(work)
         self.progress(100)
         self.log("Hotovo – hlavní výstup je dokončen.")
