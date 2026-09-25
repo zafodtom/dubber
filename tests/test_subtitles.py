@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from dubber.subtitles import build_groups, parse_srt
+from dubber.subtitles import build_exact_czech_segments, build_groups, parse_srt
 
 
 def test_parse_and_group_fragments(tmp_path: Path) -> None:
@@ -46,3 +46,28 @@ def test_short_adjacent_sentences_stay_in_one_speech_turn(tmp_path: Path) -> Non
     assert "Come on." in groups[0].source_text
     assert "Nobody is coming over." in groups[0].source_text
     assert groups[1].start == 9.0
+
+
+def test_exact_czech_srt_keeps_text_and_timing(tmp_path: Path) -> None:
+    en = tmp_path / "exact.en.srt"
+    en.write_text(
+        "1\n00:00:01,000 --> 00:00:03,000\nHello there.\n\n"
+        "2\n00:00:03,500 --> 00:00:05,800\nKeep going.\n",
+        encoding="utf-8",
+    )
+    cz = tmp_path / "exact.cs.srt"
+    cz.write_text(
+        "1\n00:00:01,100 --> 00:00:03,200\nAhoj, přesně takhle.\n\n"
+        "2\n00:00:03,650 --> 00:00:05,950\nPokračuj — nic neměň!\n",
+        encoding="utf-8",
+    )
+
+    segments = build_exact_czech_segments(parse_srt(cz), parse_srt(en))
+
+    assert len(segments) == 2
+    assert segments[0].start == 1.1
+    assert segments[0].end == 3.2
+    assert segments[0].czech_text == "Ahoj, přesně takhle."
+    assert segments[1].czech_text == "Pokračuj — nic neměň!"
+    assert segments[0].locked_text is True
+    assert segments[1].locked_text is True
