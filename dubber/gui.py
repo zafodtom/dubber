@@ -66,8 +66,7 @@ class Worker(QObject):
 
             result = pipe.render(
                 video=p["video"], segments=segments, voice_instruction=instruction,
-                output_dir=p["output_dir"], original_db=p["original_db"],
-                generate_cz_only=p["cz_only"],
+                output_dir=p["output_dir"], generate_cz_only=p["cz_only"],
             )
             self.finished.emit(result)
         except Exception:
@@ -159,9 +158,9 @@ class MainWindow(QMainWindow):
         form.addRow("TTS model", self.tts_model)
         form.addRow("Hlas", self.voice)
 
-        self.original_db = QDoubleSpinBox(); self.original_db.setRange(-60, 0); self.original_db.setDecimals(1); self.original_db.setValue(-22.0); self.original_db.setSuffix(" dB")
+        audio_info = QLabel("Stopa 1: původní zvuk • Stopa 2: Český dabing")
         self.cz_only = QCheckBox("Vytvořit navíc variantu pouze s českým hlasem"); self.cz_only.setChecked(True)
-        form.addRow("Původní zvuk pod dabingem", self.original_db)
+        form.addRow("Audio v hlavním MP4", audio_info)
         form.addRow("Další výstup", self.cz_only)
         self.tabs.addTab(input_tab, "1. Vstupy a nastavení")
 
@@ -205,7 +204,6 @@ class MainWindow(QMainWindow):
         self.text_model.setCurrentText(data.get("text_model", "gpt-5.6-luna"))
         self.tts_model.setCurrentText(data.get("tts_model", "gpt-4o-mini-tts"))
         self.voice.setCurrentText(data.get("voice", "marin"))
-        self.original_db.setValue(float(data.get("original_db", -22.0)))
         self.cz_only.setChecked(bool(data.get("cz_only", True)))
         try:
             saved = keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
@@ -220,7 +218,7 @@ class MainWindow(QMainWindow):
         data = {
             "output": self.output.text(), "text_model": self.text_model.currentText().strip(),
             "tts_model": self.tts_model.currentText().strip(), "voice": self.voice.currentText(),
-            "original_db": self.original_db.value(), "cz_only": self.cz_only.isChecked(),
+            "cz_only": self.cz_only.isChecked(),
         }
         settings_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         try:
@@ -238,7 +236,7 @@ class MainWindow(QMainWindow):
             "transcript_en": self.tr_en.text(), "transcript_cz": self.tr_cz.text(),
             "output_dir": self.output.text(), "api_key": self.api_key.text().strip(),
             "text_model": self.text_model.currentText().strip(), "tts_model": self.tts_model.currentText().strip(),
-            "voice": self.voice.currentText(), "original_db": self.original_db.value(), "cz_only": self.cz_only.isChecked(),
+            "voice": self.voice.currentText(), "cz_only": self.cz_only.isChecked(),
         }
 
     def _validate(self, render: bool = False) -> bool:
