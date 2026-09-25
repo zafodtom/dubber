@@ -70,19 +70,38 @@ def _overlap_text(start: float, end: float, cues: list[SubtitleCue]) -> str:
     return " ".join(result)
 
 
-def build_groups(en_cues: list[SubtitleCue], cz_cues: list[SubtitleCue] | None = None) -> list[DubbingSegment]:
-    """Build natural speech turns rather than one TTS request per subtitle.
+def build_exact_czech_segments(
+    cz_cues: list[SubtitleCue],
+    en_cues: list[SubtitleCue] | None = None,
+) -> list[DubbingSegment]:
+    """Use Czech SRT as the authoritative dubbing script.
 
-    Subtitle files are optimized for reading, not speech synthesis. Short complete
-    subtitle sentences are therefore kept together when they belong to one speaking
-    turn. Hard pauses still split the turn, and turns are capped so timing remains
-    controllable.
+    Each Czech subtitle cue becomes one TTS segment. Its text and timing are not
+    rewritten by the language model. English subtitles are used only as optional
+    semantic context for voice-style analysis and project inspection.
     """
+    en_cues = en_cues or []
+    segments: list[DubbingSegment] = []
+    for cue in cz_cues:
+        source = _overlap_text(cue.start, cue.end, en_cues)
+        segments.append(DubbingSegment(
+            id=f"{len(segments):03d}",
+            start=cue.start,
+            end=cue.end,
+            source_text=source,
+            draft_czech=cue.text,
+            czech_text=cue.text,
+            locked_text=True,
+        ))
+    return segments
+
+
+def build_groups(en_cues: list[SubtitleCue], cz_cues: list[SubtitleCue] | None = None) -> list[DubbingSegment]:
+    """Build natural speech turns for automatic EN->CZ translation mode."""
     cz_cues = cz_cues or []
     groups: list[DubbingSegment] = []
     buf: list[SubtitleCue] = []
 
-    # Tuned for conversational dubbing: mostly 6–14 second TTS turns.
     target_min = 6.0
     soft_max = 12.0
     hard_max = 16.0
@@ -102,7 +121,6 @@ def build_groups(en_cues: list[SubtitleCue], cz_cues: list[SubtitleCue] | None =
         buf.clear()
 
     for i, cue in enumerate(en_cues):
-        # A large pause before this cue always starts a new speaking turn.
         if buf and cue.start - buf[-1].end >= hard_pause:
             flush()
 
