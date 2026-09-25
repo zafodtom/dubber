@@ -37,6 +37,7 @@ class DubbingSegment:
     draft_czech: str = ""
     czech_text: str = ""
     delivery: str = ""
+    locked_text: bool = False
     audio_path: str = ""
     audio_duration: float = 0.0
     speed: float = 1.0
