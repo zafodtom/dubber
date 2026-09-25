@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 import shutil
 import subprocess
 import tempfile
@@ -29,6 +30,16 @@ def _run(args: list[str]) -> None:
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "")[-5000:]
         raise MediaError(f"FFmpeg skončil chybou:\n{tail}")
+
+
+def _has_audio_stream(video: str | Path) -> bool:
+    proc = subprocess.run(
+        [ffmpeg_exe(), "-hide_banner", "-i", str(video)],
+        capture_output=True,
+        text=True,
+    )
+    info = (proc.stderr or "") + "\n" + (proc.stdout or "")
+    return bool(re.search(r"Stream #\d+:\d+(?:\([^)]*\))?: Audio:", info))
 
 
 def wav_duration(path: str | Path) -> float:
@@ -65,9 +76,6 @@ def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path) -> N
 
     filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0[dub]")
 
-    # On Windows, putting a large filter graph directly into CreateProcess can
-    # overflow the command-line limit. Keep the command short and let FFmpeg
-    # read the graph from a temporary file instead.
     script = Path(tempfile.gettempdir()) / f"dubber_filter_{uuid.uuid4().hex[:8]}.txt"
     script.write_text(";".join(filters), encoding="utf-8")
     try:
@@ -85,54 +93,97 @@ def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path) -> N
             pass
 
 
-def _mux(video: str | Path, dub_wav: str | Path, output: str | Path, original_db: float | None, reencode: bool) -> None:
-    video_codec = ["-c:v", "libx264", "-preset", "medium", "-crf", "18"] if reencode else ["-c:v", "copy"]
-    if original_db is None:
-        filt = "[1:a]apad[dub]"
-        args = [
-            "-i", str(video), "-i", str(dub_wav),
-            "-filter_complex", filt,
-            "-map", "0:v:0", "-map", "[dub]",
-            *video_codec,
-            "-c:a", "aac", "-b:a", "192k",
-            "-shortest", "-movflags", "+faststart", str(output),
-        ]
-    else:
-        linear = math.pow(10.0, original_db / 20.0)
-        filt = (
-            f"[0:a:0]volume={linear:.8f}[orig];"
-            "[1:a]apad[dub];"
-            "[orig][dub]amix=inputs=2:duration=first:normalize=0[outa]"
-        )
-        args = [
-            "-i", str(video), "-i", str(dub_wav),
-            "-filter_complex", filt,
-            "-map", "0:v:0", "-map", "[outa]",
-            *video_codec,
-            "-c:a", "aac", "-b:a", "192k",
-            "-movflags", "+faststart", str(output),
-        ]
-    _run(args)
+def _mux_dual_audio(
+    video: str | Path,
+    dub_wav: str | Path,
+    output: str | Path,
+    *,
+    reencode_video: bool,
+    copy_original_audio: bool,
+) -> None:
+    video_codec = ["-c:v", "libx264", "-preset", "medium", "-crf", "18"] if reencode_video else ["-c:v", "copy"]
+    original_audio_codec = (
+        ["-c:a:0", "copy"]
+        if copy_original_audio
+        else ["-c:a:0", "aac", "-b:a:0", "192k"]
+    )
+
+    _run([
+        "-i", str(video),
+        "-i", str(dub_wav),
+        "-map", "0:v:0",
+        "-map", "0:a:0",
+        "-map", "1:a:0",
+        "-map_metadata", "0",
+        *video_codec,
+        *original_audio_codec,
+        "-c:a:1", "aac", "-b:a:1", "192k",
+        "-metadata:s:a:0", "title=Original",
+        "-metadata:s:a:1", "language=ces",
+        "-metadata:s:a:1", "title=Český dabing",
+        "-disposition:a:0", "default",
+        "-disposition:a:1", "0",
+        "-movflags", "+faststart",
+        str(output),
+    ])
 
 
-def mux_video(video: str | Path, dub_wav: str | Path, output: str | Path, original_db: float | None) -> None:
+def mux_video_dual_audio(video: str | Path, dub_wav: str | Path, output: str | Path) -> None:
+    """Create MP4 with original audio as track 1 and Czech dub as track 2."""
+    if not _has_audio_stream(video):
+        mux_video_cz_only(video, dub_wav, output)
+        return
+
     errors: list[Exception] = []
-    for reencode in (False, True):
+    attempts = [
+        (False, True),   # fastest: copy video and original audio
+        (False, False),  # copy video, transcode original audio to AAC
+        (True, False),   # final compatibility fallback
+    ]
+    for reencode_video, copy_original_audio in attempts:
         try:
-            _mux(video, dub_wav, output, original_db, reencode=reencode)
+            _mux_dual_audio(
+                video,
+                dub_wav,
+                output,
+                reencode_video=reencode_video,
+                copy_original_audio=copy_original_audio,
+            )
             return
         except MediaError as exc:
             errors.append(exc)
 
-    if original_db is not None:
-        for reencode in (False, True):
-            try:
-                _mux(video, dub_wav, output, original_db=None, reencode=reencode)
-                return
-            except MediaError as exc:
-                errors.append(exc)
+    raise MediaError(str(errors[-1]) if errors else "Video se dvěma zvukovými stopami se nepodařilo sestavit.")
 
-    raise MediaError(str(errors[-1]) if errors else "Video se nepodařilo sestavit.")
+
+def _mux_cz_only(video: str | Path, dub_wav: str | Path, output: str | Path, reencode_video: bool) -> None:
+    video_codec = ["-c:v", "libx264", "-preset", "medium", "-crf", "18"] if reencode_video else ["-c:v", "copy"]
+    _run([
+        "-i", str(video),
+        "-i", str(dub_wav),
+        "-filter_complex", "[1:a]apad[dub]",
+        "-map", "0:v:0",
+        "-map", "[dub]",
+        *video_codec,
+        "-c:a", "aac", "-b:a", "192k",
+        "-metadata:s:a:0", "language=ces",
+        "-metadata:s:a:0", "title=Český dabing",
+        "-disposition:a:0", "default",
+        "-shortest",
+        "-movflags", "+faststart",
+        str(output),
+    ])
+
+
+def mux_video_cz_only(video: str | Path, dub_wav: str | Path, output: str | Path) -> None:
+    errors: list[Exception] = []
+    for reencode_video in (False, True):
+        try:
+            _mux_cz_only(video, dub_wav, output, reencode_video)
+            return
+        except MediaError as exc:
+            errors.append(exc)
+    raise MediaError(str(errors[-1]) if errors else "CZ-only video se nepodařilo sestavit.")
 
 
 def safe_rmtree(path: str | Path) -> None:
