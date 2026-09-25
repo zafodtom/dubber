@@ -1,9 +1,10 @@
 import math
 import struct
+import subprocess
 import wave
 from pathlib import Path
 
-from dubber.media import change_tempo, trim_edge_silence, wav_duration
+from dubber.media import change_tempo, ffmpeg_exe, mux_video_dual_audio, trim_edge_silence, wav_duration
 
 
 def _write_tone(path: Path, seconds: float = 1.0, rate: int = 24000) -> None:
@@ -75,3 +76,33 @@ def test_trim_preserves_internal_pause_and_second_phrase(tmp_path: Path) -> None
     # Only ~0.4 s of edge silence may disappear. The 0.55 s pause in the middle
     # and the complete second phrase must still exist, so the result stays ~1.85 s.
     assert 1.70 < duration < 2.05
+
+
+
+def test_dual_audio_mux_has_original_and_czech_tracks(tmp_path: Path) -> None:
+    video = tmp_path / "source.mp4"
+    dub = tmp_path / "dub.wav"
+    output = tmp_path / "dual.mp4"
+
+    # Tiny source video with one original AAC audio stream.
+    subprocess.run([
+        ffmpeg_exe(), "-hide_banner", "-y",
+        "-f", "lavfi", "-i", "color=c=black:s=160x90:d=1.5",
+        "-f", "lavfi", "-i", "sine=frequency=220:duration=1.5",
+        "-shortest",
+        "-c:v", "mpeg4",
+        "-c:a", "aac",
+        str(video),
+    ], check=True, capture_output=True)
+
+    _write_tone(dub, 1.0)
+    mux_video_dual_audio(video, dub, output)
+
+    probe = subprocess.run(
+        [ffmpeg_exe(), "-hide_banner", "-i", str(output)],
+        capture_output=True,
+        text=True,
+    )
+    info = (probe.stderr or "") + "\n" + (probe.stdout or "")
+    assert info.count("Audio:") >= 2
+    assert "Český dabing" in info
