@@ -215,6 +215,7 @@ def mux_video_dual_audio(
     dub_wav: str | Path,
     output: str | Path,
     log: LogFn | None = None,
+    timeout_seconds: int = 1800,
 ) -> None:
     """Create MP4 with original audio track 1 and Czech dub track 2.
 
@@ -247,12 +248,12 @@ def mux_video_dual_audio(
             "-disposition:a:0", "default",
             "-disposition:a:1", "0",
             str(output),
-        ], log=log, label="MUX")
+        ], log=log, label="MUX", timeout_seconds=timeout_seconds)
     except MediaError as exc:
         msg = str(exc)
         if "matches no streams" in msg or "Stream map" in msg or "0:a:0" in msg:
             log("MUX: zdrojové video nemá použitelnou původní audio stopu; vytvářím CZ-only výstup.")
-            mux_video_cz_only(video, dub_wav, output, log=log)
+            mux_video_cz_only(video, dub_wav, output, log=log, timeout_seconds=timeout_seconds)
             return
         raise
 
@@ -266,6 +267,7 @@ def mux_video_cz_only(
     dub_wav: str | Path,
     output: str | Path,
     log: LogFn | None = None,
+    timeout_seconds: int = 1800,
 ) -> None:
     """Create Czech-only MP4 without re-encoding the video stream."""
     _run_live([
@@ -279,7 +281,7 @@ def mux_video_cz_only(
         "-metadata:s:a:0", "title=Český dabing",
         "-disposition:a:0", "default",
         str(output),
-    ], log=log, label="CZ-only MUX")
+    ], log=log, label="CZ-only MUX", timeout_seconds=timeout_seconds)
 
 
 def safe_rmtree(path: str | Path) -> None:
