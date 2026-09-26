@@ -201,7 +201,7 @@ class DubberPipeline:
 
         self.log("Vytvářím hlavní MP4 se dvěma zvukovými stopami…")
         final_dual = out_dir / f"{stem}_CZ_dubbed.mp4"
-        mux_video_dual_audio(video, dub_track, final_dual)
+        mux_video_dual_audio(video, dub_track, final_dual, log=self.log)
         result = {"dual_audio_video": str(final_dual), "audio": str(dub_track)}
         self.progress(96)
 
@@ -209,7 +209,7 @@ class DubberPipeline:
             self.log("Vytvářím doplňkovou variantu pouze s českým hlasem…")
             cz_only = out_dir / f"{stem}_CZ_only.mp4"
             try:
-                mux_video_cz_only(video, dub_track, cz_only)
+                mux_video_cz_only(video, dub_track, cz_only, log=self.log)
                 result["cz_only_video"] = str(cz_only)
             except MediaError as exc:
                 self.log(f"Varování: CZ-only variantu se nepodařilo vytvořit: {exc}")
