@@ -96,7 +96,7 @@ def test_dual_audio_mux_has_original_and_czech_tracks(tmp_path: Path) -> None:
     ], check=True, capture_output=True, timeout=30)
 
     _write_tone(dub, 1.0)
-    mux_video_dual_audio(video, dub, output)
+    mux_video_dual_audio(video, dub, output, timeout_seconds=30)
 
     probe = subprocess.run(
         [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(output)],
