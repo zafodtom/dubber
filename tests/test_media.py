@@ -86,22 +86,23 @@ def test_dual_audio_mux_has_original_and_czech_tracks(tmp_path: Path) -> None:
 
     # Tiny source video with one original AAC audio stream.
     subprocess.run([
-        ffmpeg_exe(), "-hide_banner", "-y",
+        ffmpeg_exe(), "-hide_banner", "-nostdin", "-y",
         "-f", "lavfi", "-i", "color=c=black:s=160x90:d=1.5",
         "-f", "lavfi", "-i", "sine=frequency=220:duration=1.5",
         "-shortest",
         "-c:v", "mpeg4",
         "-c:a", "aac",
         str(video),
-    ], check=True, capture_output=True)
+    ], check=True, capture_output=True, timeout=30)
 
     _write_tone(dub, 1.0)
     mux_video_dual_audio(video, dub, output)
 
     probe = subprocess.run(
-        [ffmpeg_exe(), "-hide_banner", "-i", str(output)],
+        [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(output)],
         capture_output=True,
         text=True,
+        timeout=30,
     )
     info = (probe.stderr or "") + "\n" + (probe.stdout or "")
     assert info.count("Audio:") >= 2
