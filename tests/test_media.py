@@ -102,6 +102,8 @@ def test_dual_audio_mux_has_original_and_czech_tracks(tmp_path: Path) -> None:
         [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(output)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
     )
     info = (probe.stderr or "") + "\n" + (probe.stdout or "")
