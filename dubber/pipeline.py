@@ -21,6 +21,7 @@ from .media import (
     mux_video_mixed,
     safe_rmtree,
     soften_xtts_tail,
+    transfer_source_pause_rhythm,
     trim_edge_silence,
     wav_duration,
 )
@@ -321,7 +322,7 @@ class DubberPipeline:
                     best_error = float("inf")
 
                     try:
-                        for attempt in range(3):
+                        for attempt in range(2):
                             self._check_cancel()
                             raw = audio_dir / f"{seg.id}r{attempt}.wav"
                             trimmed = audio_dir / f"{seg.id}t{attempt}.wav"
@@ -371,27 +372,23 @@ class DubberPipeline:
                                 best_take = take
                                 best_cache_key = cache_key
 
-                            # 5 % around the real source speech window is good
-                            # enough; do not destabilize an already natural take.
-                            if 0.95 <= ratio <= 1.05:
+                            # XTTS speed is not deterministic enough to act as a
+                            # precise duration controller. Short takes are handled
+                            # later by transferring pauses from the source audio.
+                            if ratio <= 1.05:
                                 break
 
-                            # Calibrate XTTS itself instead of stretching finished
-                            # speech. Duration is approximately inverse to speed.
-                            # Do not force slow speech below 0.90x; if the approved
-                            # Czech text is genuinely shorter, preserve naturalness.
-                            if ratio < 0.95 and not self.match_srt_duration:
-                                break
-                            requested_speed = native_speed * ratio
-                            next_speed = max(0.90, min(1.30, requested_speed))
+                            # For an overlong take allow only one modest native
+                            # speed correction, then choose the better take.
+                            requested_speed = native_speed * min(ratio, 1.15)
+                            next_speed = min(1.20, requested_speed)
                             if abs(next_speed - native_speed) < 0.025:
                                 break
-
                             native_speed = next_speed
-                            if ratio > 1.0:
-                                self.log(f"  Další XTTS take: zrychluji nativně na {native_speed:.3f}×.")
-                            else:
-                                self.log(f"  Další XTTS take: zpomaluji nativně na {native_speed:.3f}×.")
+                            self.log(
+                                f"  Replika je dlouhá; zkouším jeden mírně rychlejší XTTS take "
+                                f"{native_speed:.3f}×."
+                            )
 
                         if best_take is None or not best_audio.exists():
                             raise TTSProviderError("XTTS nevygeneroval použitelný take.", kind="runtime")
@@ -401,15 +398,28 @@ class DubberPipeline:
                         duration = best_duration
                         post_factor = 1.0
 
-                        # Never post-stretch a short take: that was the main source
-                        # of unnatural slow speech. If it is still short after XTTS
-                        # calibration, keep natural speech and leave the remainder
-                        # of the SRT window silent.
+                        # For short takes preserve spoken samples and expand
+                        # only low-energy gaps according to the original speaker's
+                        # pause rhythm inside the same SRT window.
+                        if self.match_srt_duration and duration < available * 0.97:
+                            rhythmic = audio_dir / f"{seg.id}rhythm.wav"
+                            rhythm = transfer_source_pause_rhythm(
+                                video,
+                                seg.start,
+                                seg.end,
+                                best_audio,
+                                rhythmic,
+                                log=self.log,
+                            )
+                            if rhythm["after"] > duration + 0.03:
+                                shutil.copy2(rhythmic, best_audio)
+                                duration = rhythm["after"]
+
                         if duration > available * 1.03:
                             post_factor = duration / available
                             if post_factor > self.max_tempo_factor:
                                 seg.timing_warning = (
-                                    f"Replika je po XTTS kalibraci stále dlouhá: {duration:.2f} s / "
+                                    f"Replika je i po úpravě rytmu stále dlouhá: {duration:.2f} s / "
                                     f"{available:.2f} s; nutné atempo {post_factor:.3f}×."
                                 )
                                 self.log("  VAROVÁNÍ: " + seg.timing_warning)
@@ -423,8 +433,9 @@ class DubberPipeline:
                             if self.match_srt_duration and duration < available * 0.90:
                                 shortfall = available - duration
                                 seg.timing_warning = (
-                                    f"XTTS replika je o {shortfall:.2f} s kratší než zdrojové řečové okno. "
-                                    "Další umělé zpomalování je vypnuto kvůli přirozenosti."
+                                    f"Po přenesení rytmu originálu je CZ replika stále o {shortfall:.2f} s "
+                                    "kratší. Text je pro dané řečové okno lexikálně kratší; řeč dál "
+                                    "uměle nezpomaluji."
                                 )
                                 self.log("  VAROVÁNÍ: " + seg.timing_warning)
 
@@ -537,23 +548,11 @@ class DubberPipeline:
             mixed_wav = out_dir / f"{stem}_CZ_mix.wav"
             mixed_video = out_dir / f"{stem}_CZ_mixed.mp4"
             try:
-                build_mixed_track(video, dub_track, mixed_raw, log=self.log)
-                if self.loudness_match:
-                    try:
-                        self.log("Srovnávám hlasitost kombinovaného CZ mixu s originálem…")
-                        match_dub_loudness_to_original(
-                            video,
-                            mixed_raw,
-                            active,
-                            mixed_wav,
-                            offset_lu=self.loudness_offset_lu,
-                            log=self.log,
-                        )
-                    except MediaError as exc:
-                        self.log(f"Varování: srovnání hlasitosti CZ mixu selhalo: {exc}")
-                        shutil.copy2(mixed_raw, mixed_wav)
-                else:
-                    shutil.copy2(mixed_raw, mixed_wav)
+                build_mixed_track(video, dub_track, active, mixed_raw, log=self.log)
+                # Do not loudness-normalize the finished mix back down to the
+                # original dialogue. CZ is intentionally +3 dB over a heavily
+                # ducked original during the SRT speech windows.
+                shutil.copy2(mixed_raw, mixed_wav)
                 mux_video_mixed(video, mixed_wav, mixed_video, log=self.log)
                 result["mixed_audio"] = str(mixed_wav)
                 result["mixed_video"] = str(mixed_video)
