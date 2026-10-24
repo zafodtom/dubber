@@ -461,9 +461,9 @@ class DubberPipeline:
                                         "Generuji nový take s rychlejším přirozeným tempem…"
                                     )
                                     continue
-                                if getattr(speech, "provider_id", "") == "xtts" and self.timing_mode in {"adaptive", "model_only"}:
+                                if getattr(speech, "provider_id", "") == "xtts":
                                     desired = duration / available
-                                    faster = min(1.35, native_speed * desired)
+                                    faster = min(1.50, native_speed * desired)
                                     if faster > native_speed * 1.02:
                                         native_speed = faster
                                         self.log(
