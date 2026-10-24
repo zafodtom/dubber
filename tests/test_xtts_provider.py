@@ -33,6 +33,11 @@ def _patch_media(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         pipeline_module,
+        "polish_xtts_audio",
+        lambda src, dst: Path(dst).write_bytes(Path(src).read_bytes()),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
         "build_dub_track",
         lambda segments, output: _write_wav(Path(output), 1.0),
     )
@@ -68,7 +73,7 @@ class _PrimaryRefusal:
 
 class _FakeXtts:
     provider_id = "xtts"
-    model_id = "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r2"
+    model_id = "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r3"
     device = "cpu"
 
     def __init__(self, counter: dict[str, int] | None = None):
@@ -85,9 +90,11 @@ class _FakeXtts:
             "name": requested or "Female 1",
             "reference_sha256": "reference-hash",
             "speed": 1.0,
-            "temperature": 0.85,
-            "top_p": 0.85,
-            "top_k": 50,
+            "temperature": 0.65,
+            "length_penalty": 1.0,
+            "repetition_penalty": 4.0,
+            "top_p": 0.80,
+            "top_k": 40,
         }
 
     def synthesize(self, text, output_wav, **kwargs):
@@ -143,7 +150,7 @@ def test_openai_refusal_falls_back_to_xtts(tmp_path, monkeypatch) -> None:
     assert fake_xtts.counter["calls"] == 1
     assert seg.fallback_used is True
     assert seg.fallback_reason == "content_refusal"
-    assert seg.tts_model_used == "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r2"
+    assert seg.tts_model_used == "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r3"
     assert not seg.generation_error
 
 
@@ -420,7 +427,7 @@ def test_openai_session_network_failure_can_fall_back_to_xtts(tmp_path, monkeypa
     assert fake_xtts.counter["calls"] == 1
     assert seg.fallback_used is True
     assert seg.fallback_reason == "primary_session_network"
-    assert seg.tts_model_used == "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r2"
+    assert seg.tts_model_used == "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r3"
 
 
 
@@ -441,3 +448,33 @@ def test_explicit_cuda_rejects_4gb_gpu(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(manager, "_detect_nvidia_vram_gb", lambda: 4.0)
     with pytest.raises(TTSProviderError):
         manager._select_install_backend("cuda")
+
+
+
+def test_legacy_voice_profile_is_migrated_to_stable_czech_defaults(tmp_path: Path) -> None:
+    import json
+
+    profile_path = tmp_path / "profiles.json"
+    profile_path.write_text(
+        json.dumps(
+            {
+                "profiles": [
+                    {
+                        "name": "Sophia",
+                        "reference_wav": "Sophia.wav",
+                        "speed": 1.0,
+                        "temperature": 0.85,
+                        "top_p": 0.85,
+                        "top_k": 50,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    profile = XttsProfileStore(profile_path).load()["Sophia"]
+    assert profile.temperature == 0.65
+    assert profile.repetition_penalty == 4.0
+    assert profile.length_penalty == 1.0
+    assert profile.top_p == 0.80
+    assert profile.top_k == 40
