@@ -36,6 +36,7 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
     assert window.cache_enabled.isChecked()
     assert abs(window.xtts_speed.value() - 1.08) < 0.001
     assert window.xtts_compact_pauses.isChecked()
+    assert window.match_srt_duration.isChecked()
     assert window.fallback_tts_model.currentText() == "gpt-4o-mini-tts-2025-12-15"
     window.close()
     window.deleteLater()
