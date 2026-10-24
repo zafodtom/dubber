@@ -83,7 +83,7 @@ CZ SRT může fungovat dvěma způsoby:
 - **přesný CZ režim** – text zůstane beze změny a hlas vzniká zcela lokálně,
 - **dabingově přizpůsobit CZ text délce** – vyžaduje OpenAI API key, ale používá OpenAI pouze jako textového editora.
 
-Adaptace není založená na počtu znaků předem. Dubber nejdřív vygeneruje přirozený XTTS take a změří jeho skutečnou délku. Teprve pokud je přibližně pod 80 % nebo nad 120 % SRT řečového okna, pošle jednu konkrétní repliku do OpenAI s naměřenými hodnotami `audio/cíl`. Původní CZ SRT zůstává autoritativním významovým podkladem v `draft_czech`; OpenAI smí pouze přirozeně rozvinout nebo zkrátit formulaci bez přidávání nových faktů. Upravená replika se potom jednou znovu vygeneruje XTTS.
+Adaptace není založená na počtu znaků předem. Dubber nejdřív vygeneruje přirozený XTTS take a změří jeho skutečnou délku. Textovou adaptaci používá především u replik kratších než přibližně 80 % SRT řečového okna. Původní XTTS take se vždy zachová jako kandidát a upravený text ho nahradí jen tehdy, když skutečný nový render časování zlepší. Pokud je i první adaptace stále výrazně krátká, může proběhnout ještě jedna korekce. Příliš dlouhé repliky se textově nepřepisují; řeší se mírným XTTS speed a finálním `atempo`. Původní CZ SRT zůstává autoritativním významovým podkladem v `draft_czech`.
 
 Tento režim je určen hlavně pro titulky, které jsou významově správné, ale příliš komprimované pro dabing.
 
