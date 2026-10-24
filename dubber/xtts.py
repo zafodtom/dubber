@@ -20,7 +20,7 @@ from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
 XTTS_MODEL_NAME = "tts_models/multilingual/multi-dataset/xtts_v2"
 XTTS_MODEL_VERSION = "2.0.3"
 COQUI_TTS_VERSION = "0.28.0"
-XTTS_INFERENCE_REV = 3
+XTTS_INFERENCE_REV = 4
 MODEL_DOWNLOAD_GB = 2.1
 
 LogFn = Callable[[str], None]
@@ -624,6 +624,8 @@ class XttsSession:
         profile_hash = profile.reference_hash()
         request_id = uuid.uuid4().hex
         combined_speed = max(0.5, min(2.0, float(profile.speed) * float(speed)))
+        seed_material = f"{profile.name}|{profile_hash}|{text}".encode("utf-8")
+        seed = int.from_bytes(__import__("hashlib").sha256(seed_material).digest()[:4], "big") & 0x7FFFFFFF
         payload = {
             "op": "synthesize",
             "request_id": request_id,
@@ -631,6 +633,7 @@ class XttsSession:
             "output": str(output_wav),
             "reference_wav": profile.reference_wav,
             "profile_key": f"{profile.name}:{profile_hash}",
+            "seed": seed,
             "speed": combined_speed,
             "temperature": profile.temperature,
             "length_penalty": profile.length_penalty,
