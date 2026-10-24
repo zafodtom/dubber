@@ -9,12 +9,12 @@ Desktopová aplikace pro automatický český AI dabing videa přes OpenAI API.
 3. pokud je dodané české SRT, používá **přesně jeho text i timing** a český text přes OpenAI nepřepisuje,
 4. pokud české SRT není, připraví přirozený český dabing z anglických podkladů,
 5. podle obsahu vytvoří globální instrukci pro styl hlasu,
-6. přes OpenAI Realtime API drží jednu hlasovou session pro celý render,
-7. každý český titulek generuje jako jeden souvislý hlasový take,
-8. cílovou délku titulku posílá přímo hlasovému modelu, aby tempo vytvořil přirozeně už při syntéze,
-9. kontroluje transkript vygenerovaného audia proti přesnému textu titulku,
-10. pokud Realtime text odmítne nebo ho ani po opravě nepřečte přesně, zahodí jeho audio a automaticky vygeneruje jen tento segment přes legacy Speech TTS,
-11. při větší časové odchylce nechá model zkusit nový take s korekcí tempa; FFmpeg `atempo` používá až jako jemnou finální korekci,
+6. pro hlas lze zvolit **OpenAI TTS** nebo **Local XTTS-v2**,
+7. XTTS-v2 běží v odděleném lokálním prostředí a podporuje české zero-shot voice cloning z referenční WAV,
+8. každý český titulek generuje jako jeden samostatný take a ukládá drahý provider výstup do persistentní cache,
+9. OpenAI Realtime může řídit timing instrukcí; XTTS používá vlastní speed a společné lokální časové dorovnání,
+10. OpenAI refusal nebo konfigurovaná API chyba může volitelně přejít na lokální XTTS fallback,
+11. při větší časové odchylce se nejdřív preferuje přirozenější provider-level korekce; FFmpeg `atempo` je až poslední krok,
 12. sestaví českou WAV stopu,
 13. vytvoří MP4 se dvěma přepínatelnými audio stopami: **Original** a **Český dabing**.
 
@@ -107,6 +107,26 @@ Výchozí fallback je `gpt-4o-mini-tts-2025-12-15`. Fallback lze v GUI vypnout; 
 
 Kontrolu běžných textových neshod lze v GUI vypnout. Detekce zjevného refusal audia zůstává aktivní, aby se odmítnutí nedostalo do dabingu.
 
+
+## Lokální XTTS-v2
+
+Dubber umí vedle OpenAI hlasu používat **Coqui XTTS-v2** lokálně:
+
+- čeština `cs`,
+- CPU jako výchozí stabilní režim,
+- zero-shot voice cloning z referenční WAV,
+- více pojmenovaných hlasových profilů,
+- profil lze přiřadit i jednotlivé replice,
+- persistentní cache podle textu/modelu/profilu/reference/parametrů,
+- volitelný OpenAI → XTTS fallback,
+- průběžné ukládání projektu, přerušení dávky a regenerace vybrané repliky.
+
+XTTS je záměrně instalován do odděleného prostředí; PyTorch ani modelové váhy nejsou součástí hlavního Dubber EXE.
+
+**Důležité:** XTTS-v2 modelové váhy jsou pod Coqui Public Model License (CPML), která dovoluje pouze nekomerční použití modelu a jeho výstupů. Dubber proto modelové váhy nedistribuuje a stažení z GUI vyžaduje explicitní potvrzení licence.
+
+Podrobná instalace, architektura, hardware a testování: [docs/XTTS.md](docs/XTTS.md).
+
 ## Dva režimy práce
 
 ### Automaticky
@@ -152,7 +172,7 @@ Výsledek:
 dist\Dubber\Dubber.exe
 ```
 
-PyInstaller přibalí `imageio-ffmpeg`, keyring backendy a WebSocket klienta pro Realtime API.
+PyInstaller přibalí `imageio-ffmpeg`, keyring backendy, WebSocket klienta a malý `xtts_worker.py`. PyTorch, `coqui-tts` a XTTS-v2 model se do EXE nebalí; instalují se odděleně z GUI.
 
 ## Soukromí a bezpečnost
 
