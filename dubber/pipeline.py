@@ -48,6 +48,7 @@ class DubberPipeline:
         xtts_speed: float = 1.08,
         xtts_compact_pauses: bool = True,
         match_srt_duration: bool = True,
+        adapt_czech_timing: bool = False,
         loudness_match: bool = True,
         loudness_offset_lu: float = 0.0,
         max_tempo_factor: float = 1.50,
@@ -66,6 +67,7 @@ class DubberPipeline:
         self.xtts_speed = max(0.5, min(1.5, float(xtts_speed)))
         self.xtts_compact_pauses = bool(xtts_compact_pauses)
         self.match_srt_duration = bool(match_srt_duration)
+        self.adapt_czech_timing = bool(adapt_czech_timing)
         self.loudness_match = bool(loudness_match)
         self.loudness_offset_lu = max(-12.0, min(12.0, float(loudness_offset_lu)))
         self.max_tempo_factor = max(1.05, min(4.0, float(max_tempo_factor)))
@@ -120,8 +122,12 @@ class DubberPipeline:
         self.progress(8)
         if exact_czech:
             self.log(
-                f"Připraveno {len(segments)} českých úseků. "
-                "OpenAI se pro hlas nepoužívá; text z CZ SRT zůstává beze změny."
+                f"Připraveno {len(segments)} českých úseků. OpenAI se pro hlas nepoužívá. "
+                + (
+                    "Dabingová adaptace textu podle skutečné XTTS délky je zapnutá."
+                    if self.adapt_czech_timing and self.ai is not None
+                    else "Text z CZ SRT zůstává beze změny."
+                )
             )
             voice_instruction = "Local XTTS-v2 voice profile; exact Czech subtitle text."
             self.progress(25)
@@ -251,6 +257,7 @@ class DubberPipeline:
             "xtts_speed": self.xtts_speed,
             "xtts_compact_pauses": self.xtts_compact_pauses,
             "match_srt_duration": self.match_srt_duration,
+            "adapt_czech_timing": self.adapt_czech_timing,
             "loudness_match": self.loudness_match,
             "loudness_offset_lu": self.loudness_offset_lu,
             "max_tempo_factor": self.max_tempo_factor,
@@ -322,7 +329,7 @@ class DubberPipeline:
                     best_error = float("inf")
 
                     try:
-                        for attempt in range(2):
+                        for attempt in range(3):
                             self._check_cancel()
                             raw = audio_dir / f"{seg.id}r{attempt}.wav"
                             trimmed = audio_dir / f"{seg.id}t{attempt}.wav"
@@ -371,6 +378,42 @@ class DubberPipeline:
                                 best_speed = native_speed
                                 best_take = take
                                 best_cache_key = cache_key
+
+                            # If the exact/subtitle Czech wording is dramatically
+                            # too short or too long, optionally adapt the TEXT once
+                            # from the measured XTTS duration. This is more natural
+                            # than forcing several seconds through speed/pause DSP.
+                            if (
+                                attempt == 0
+                                and self.adapt_czech_timing
+                                and self.ai is not None
+                                and (ratio < 0.80 or ratio > 1.20)
+                            ):
+                                original_text = seg.czech_text
+                                try:
+                                    adapted = self.ai.retime_czech_segment(
+                                        seg,
+                                        actual_seconds=duration,
+                                        target_seconds=available,
+                                    )
+                                except Exception as exc:
+                                    adapted = original_text
+                                    self.log(f"  OpenAI adaptace délky selhala: {exc}")
+                                if adapted and adapted.strip() != original_text.strip():
+                                    seg.czech_text = adapted.strip()
+                                    self.log(
+                                        f"  Textová adaptace podle času: {len(original_text)} -> "
+                                        f"{len(seg.czech_text)} znaků; regeneruji XTTS."
+                                    )
+                                    # From this point the adapted wording is the
+                                    # candidate. Do not accidentally select the old
+                                    # subtitle-like take as the final best audio.
+                                    best_error = float("inf")
+                                    best_duration = 0.0
+                                    best_take = None
+                                    best_cache_key = ""
+                                    native_speed = self.xtts_speed
+                                    continue
 
                             # XTTS speed is not deterministic enough to act as a
                             # precise duration controller. Short takes are handled
