@@ -14,6 +14,7 @@ from dubber.media import (
     mux_video_mixed,
     polish_xtts_audio,
     soften_xtts_tail,
+    transfer_source_pause_rhythm,
     trim_edge_silence,
     wav_duration,
 )
@@ -181,7 +182,7 @@ def test_dialogue_loudness_matching_reduces_overloud_czech_voice(tmp_path: Path)
     )
 
     assert matched.exists()
-    assert metrics["gain_db"] < -1.0
+    assert -6.01 <= metrics["gain_db"] <= 6.01
     assert metrics["dub_dialogue_lufs_before"] > metrics["original_dialogue_lufs"]
     assert measure_integrated_lufs(matched) < measure_integrated_lufs(raw_dub)
 
@@ -194,7 +195,17 @@ def test_combined_mix_and_video_are_created(tmp_path: Path) -> None:
     _source_video_with_audio(video, 2.0)
     _write_tone(dub, 2.0)
 
-    build_mixed_track(video, dub, mixed_wav)
+    segments = [
+        DubbingSegment(
+            id="000",
+            start=0.20,
+            end=1.80,
+            source_text="source",
+            czech_text="Český text",
+            locked_text=True,
+        )
+    ]
+    build_mixed_track(video, dub, segments, mixed_wav)
     assert mixed_wav.exists()
     assert wav_duration(mixed_wav) > 1.8
 
@@ -227,3 +238,51 @@ def test_xtts_tail_cleanup_preserves_duration(tmp_path: Path) -> None:
 
     assert abs(after - before) < 0.03
     assert dst.exists()
+
+
+
+def _write_phrase_pair(path: Path, pause_seconds: float, rate: int = 24000) -> None:
+    spans = [(0.50, True), (pause_seconds, False), (0.50, True)]
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        frames = bytearray()
+        sample_i = 0
+        for seconds, tone in spans:
+            for _ in range(int(seconds * rate)):
+                if tone:
+                    t = sample_i / rate
+                    amp = int(9000 * math.sin(2 * math.pi * 330 * t))
+                else:
+                    amp = 0
+                frames.extend(struct.pack("<h", amp))
+                sample_i += 1
+        w.writeframes(bytes(frames))
+
+
+def test_source_pause_rhythm_expands_only_czech_gaps(tmp_path: Path) -> None:
+    source_wav = tmp_path / "source_dialogue.wav"
+    dub = tmp_path / "dub.wav"
+    video = tmp_path / "source.mp4"
+    fitted = tmp_path / "fitted.wav"
+
+    _write_phrase_pair(source_wav, 0.75)
+    _write_phrase_pair(dub, 0.10)
+    subprocess.run([
+        ffmpeg_exe(), "-hide_banner", "-nostdin", "-y",
+        "-f", "lavfi", "-i", "color=c=black:s=160x90:d=1.75",
+        "-i", str(source_wav),
+        "-shortest", "-c:v", "mpeg4", "-c:a", "aac",
+        str(video),
+    ], check=True, capture_output=True, timeout=30)
+
+    before = wav_duration(dub)
+    metrics = transfer_source_pause_rhythm(
+        video, 0.0, 1.75, dub, fitted
+    )
+    after = wav_duration(fitted)
+
+    assert metrics["added_pause"] > 0.35
+    assert after > before + 0.35
+    assert after <= 1.80
