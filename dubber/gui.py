@@ -282,7 +282,7 @@ class MainWindow(QMainWindow):
         self.text_model.addItems(["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"])
 
         self.match_srt_duration = QCheckBox(
-            "Kalibrovat nativní XTTS tempo podle délky SRT (bez umělého zpomalování hotového WAV)"
+            "Přenést rytmus/pauzy originálu podle SRT (bez natahování vyslovených slov)"
         )
         self.match_srt_duration.setChecked(True)
 
