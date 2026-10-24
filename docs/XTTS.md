@@ -186,21 +186,21 @@ The repetition penalty helps reduce repeated/noisy tails and abnormally long pau
 
 When **Zkrátit jen nepřirozeně dlouhé vnitřní pauzy XTTS** is enabled, Dubber shortens only silence periods longer than about 280 ms, keeping roughly 120 ms of pause. Ordinary short gaps between words are not removed. A short fade is also applied at the generated tail to soften decoder clicks/noisy endings.
 
-Dubber treats the subtitle interval as the source speaker's target speech duration, not merely a maximum. It first tries up to three XTTS takes with calibrated native speed. Long takes may still receive a final FFmpeg speed-up. Short takes are never post-stretched; if they remain short after the 0.90× native-speed floor, the remainder of the subtitle window stays silent and the segment is flagged.
+Dubber treats the subtitle interval as the source speaker's speech window. XTTS speed is no longer used as a precise duration controller: short takes keep their spoken samples unchanged and Dubber expands only detected low-energy gaps according to pauses measured in the original audio inside the same SRT window. Long takes may still receive one modest native-speed retry and a final FFmpeg speed-up. If the Czech text remains lexically shorter after pause transfer, the remainder stays silent and the segment is flagged.
 
 ## Loudness matching and mixed soundtrack
 
-After all segment timing is complete, Dubber builds one clean Czech WAV and measures loudness only inside the subtitle speech windows:
+After all segment timing is complete, Dubber builds one clean Czech WAV and measures loudness from **active speech frames only** inside the subtitle windows:
 
 1. concatenate the original audio inside all active SRT windows,
 2. concatenate the Czech dub inside the same windows,
 3. measure integrated LUFS for both,
-4. apply one transparent gain correction to the full Czech track,
+4. apply one transparent gain correction to the full Czech track, capped to ±6 dB,
 5. keep a limiter below clipping.
 
 This avoids comparing the Czech voice against long silent/background-only portions of the movie.
 
-When **CZ mix** is enabled, Dubber creates a ready-to-listen soundtrack using the original audio as the ambience/SFX bed. A strongly driven sidechain compressor heavily ducks the original track while Czech speech is active and restores it after the Czech phrase. This preserves the original environment but does not fully remove the English voice; true dialogue removal would require source separation such as Demucs/UVR.
+When **CZ mix** is enabled, Dubber creates a deterministic SRT-window mix: the original track is attenuated by about 20 dB during each speech window, the Czech dub is mixed about +3 dB above its clean-track level, and the original remains untouched outside those windows. This preserves the original environment but does not fully remove the English voice; true dialogue removal would require source separation such as Demucs/UVR.
 
 ## Performance log
 
@@ -252,3 +252,10 @@ The integration test contains ordinary, vulgar, and an exact explicit test line 
 OpenAI Realtime/Speech TTS and legacy voice fallback are no longer part of Dubber. This removes the content-refusal path from voice rendering and also removes the WebSocket runtime dependency.
 
 For timing, Dubber prefers re-generating XTTS with a calibrated native speed. It does not slow an already generated short WAV with FFmpeg. A take that remains short after calibration is kept natural and the remaining subtitle window stays silent.
+
+
+## Deterministic XTTS sampling and source rhythm
+
+Dubber inference revision 4 seeds XTTS deterministically from the exact dialogue text and voice-profile reference hash. Re-generating the same text/profile therefore starts from the same random state.
+
+For short takes, Dubber extracts the original SRT audio window as mono PCM, detects low-energy phrase/word gaps with an adaptive threshold, detects corresponding low-energy gaps in the Czech take, and expands only those Czech gaps toward the source pause budget. Spoken samples themselves are not slowed by this step.
