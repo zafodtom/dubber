@@ -198,7 +198,7 @@ class DubberPipeline:
                         duration = wav_duration(trimmed)
                         ratio = duration / available
 
-                        if is_realtime and take.refusal:
+                        if is_realtime and take.refusal and take.text_match is not True:
                             self.log(
                                 f"  Realtime odmítl text. Transkript: {take.transcript[:160]!r}"
                             )
