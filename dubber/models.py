@@ -49,6 +49,7 @@ class DubbingSegment:
     cache_hit: bool = False
     generation_seconds: float = 0.0
     generation_error: str = ""
+    timing_warning: str = ""
 
     @property
     def window(self) -> float:
