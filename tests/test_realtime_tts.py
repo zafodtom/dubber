@@ -1,4 +1,4 @@
-from dubber.openai_service import RealtimeSpeechSession, spoken_text_matches
+from dubber.openai_service import RealtimeSpeechSession, looks_like_refusal, spoken_text_matches
 from dubber.pipeline import DubberPipeline
 
 
@@ -33,3 +33,15 @@ def test_timing_correction_requests_natural_pacing() -> None:
     assert "shorter pauses" in faster
     assert "more slowly" in slower
     assert "exact same text" in faster
+
+
+
+def test_refusal_detection_does_not_override_exact_script_match() -> None:
+    transcript = "Tohle nemůžu říct."
+    assert looks_like_refusal(transcript)
+    assert spoken_text_matches("Tohle nemůžu říct.", transcript)
+
+
+def test_refusal_detection_catches_realtime_rejection() -> None:
+    assert looks_like_refusal("Omlouvám se, ale tohle nemůžu namluvit.")
+    assert looks_like_refusal("I'm sorry, but I can't help with that request.")
