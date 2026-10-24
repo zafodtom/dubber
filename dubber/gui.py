@@ -10,11 +10,11 @@ from dataclasses import asdict
 from pathlib import Path
 
 import keyring
-from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTableWidget,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -125,15 +125,6 @@ class Worker(QObject):
             pipe = DubberPipeline(
                 api_key=p["api_key"],
                 text_model=p["text_model"],
-                tts_model=p["tts_model"],
-                voice=p["voice"],
-                timing_mode=p["timing_mode"],
-                verify_tts_text=p["verify_tts_text"],
-                fallback_on_mismatch=p["fallback_on_mismatch"],
-                fallback_tts_model=p["fallback_tts_model"],
-                tts_provider=p["tts_provider"],
-                fallback_provider=p["fallback_provider"],
-                fallback_on_api_error=p["fallback_on_api_error"],
                 xtts_home=p["xtts_home"],
                 xtts_device=p["xtts_device"],
                 xtts_default_profile=p["xtts_profile"],
@@ -248,8 +239,13 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.tabs, 1)
         self.setCentralWidget(root)
 
-        input_tab = QWidget()
-        form = QFormLayout(input_tab)
+        input_tab = QScrollArea()
+        input_tab.setWidgetResizable(True)
+        input_tab.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        input_content = QWidget()
+        form = QFormLayout(input_content)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        input_tab.setWidget(input_content)
 
         self.video = FileRow("file", "Video (*.mp4 *.mkv *.mov *.avi);;Všechny soubory (*)")
         self.en_srt = FileRow("file", "Titulky (*.srt);;Všechny soubory (*)")
@@ -279,36 +275,15 @@ class MainWindow(QMainWindow):
         key_lay.setContentsMargins(0, 0, 0, 0)
         key_lay.addWidget(self.api_key)
         key_lay.addWidget(self.save_key)
-        form.addRow("OpenAI API key *", key_wrap)
+        form.addRow("OpenAI API key (jen EN→CZ překlad)", key_wrap)
 
         self.text_model = QComboBox()
         self.text_model.setEditable(True)
         self.text_model.addItems(["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"])
 
-        self.tts_provider = QComboBox()
-        self.tts_provider.addItem("OpenAI TTS", "openai")
-        self.tts_provider.addItem("Local XTTS-v2", "xtts")
-
-        self.tts_model = QComboBox()
-        self.tts_model.setEditable(True)
-        self.tts_model.addItems([
-            "gpt-realtime-2.1-mini",
-            "gpt-realtime-2.1",
-            "gpt-4o-mini-tts-2025-12-15",
-        ])
-
-        self.voice = QComboBox()
-        self.voice.addItems([
-            "marin", "cedar", "coral", "sage", "shimmer",
-            "alloy", "ash", "ballad", "echo", "verse",
-        ])
-
-        self.timing_mode = QComboBox()
-        self.timing_mode.addItem("Adaptivní – model + jemné dorovnání", "adaptive")
-        self.timing_mode.addItem("Pouze model – bez FFmpeg zrychlení", "model_only")
-        self.timing_mode.addItem("Přesné – těsnější finální dorovnání", "precise")
-
-        self.match_srt_duration = QCheckBox("Cílit délku skutečné řeči na délku SRT")
+        self.match_srt_duration = QCheckBox(
+            "Kalibrovat nativní XTTS tempo podle délky SRT (bez umělého zpomalování hotového WAV)"
+        )
         self.match_srt_duration.setChecked(True)
 
         self.max_tempo_factor = QDoubleSpinBox()
@@ -318,36 +293,13 @@ class MainWindow(QMainWindow):
         self.max_tempo_factor.setValue(1.50)
         self.max_tempo_factor.setSuffix("×")
 
-        self.verify_tts_text = QCheckBox("Ověřit OpenAI transkript proti textu titulku")
-        self.verify_tts_text.setChecked(True)
-
-        self.cache_enabled = QCheckBox("Používat persistentní TTS cache")
+        self.cache_enabled = QCheckBox("Používat persistentní XTTS cache")
         self.cache_enabled.setChecked(True)
 
-        form.addRow("Model pro text", self.text_model)
-        form.addRow("TTS provider", self.tts_provider)
-        form.addRow("OpenAI hlasový model", self.tts_model)
-        form.addRow("OpenAI hlas", self.voice)
-        form.addRow("Časování TTS", self.timing_mode)
+        form.addRow("Model pro překlad", self.text_model)
         form.addRow("Synchronizace SRT", self.match_srt_duration)
-        form.addRow("Varování nad atempo", self.max_tempo_factor)
-        form.addRow("Kontrola textu", self.verify_tts_text)
+        form.addRow("Varování nad finálním zrychlením", self.max_tempo_factor)
         form.addRow("Cache", self.cache_enabled)
-
-        self.fallback_on_mismatch = QCheckBox("Automatický fallback při odmítnutí / selhání TTS")
-        self.fallback_on_mismatch.setChecked(True)
-        self.fallback_provider = QComboBox()
-        self.fallback_provider.addItem("Legacy OpenAI TTS", "legacy_openai")
-        self.fallback_provider.addItem("Local XTTS-v2", "xtts")
-        self.fallback_on_api_error = QCheckBox("Fallback i při síťové / quota / runtime chybě OpenAI")
-        self.fallback_on_api_error.setChecked(False)
-        self.fallback_tts_model = QComboBox()
-        self.fallback_tts_model.setEditable(True)
-        self.fallback_tts_model.addItems(["gpt-4o-mini-tts-2025-12-15"])
-        form.addRow("Fallback", self.fallback_on_mismatch)
-        form.addRow("Fallback provider", self.fallback_provider)
-        form.addRow("Fallback pravidla", self.fallback_on_api_error)
-        form.addRow("Legacy fallback model", self.fallback_tts_model)
 
         self.xtts_home = FileRow("dir", "", optional=True)
         self.xtts_device = QComboBox()
@@ -455,7 +407,7 @@ class MainWindow(QMainWindow):
         script_tab = QWidget()
         script_lay = QVBoxLayout(script_tab)
         script_lay.addWidget(QLabel(
-            "Instrukce pro OpenAI hlas / analýzu stylu. XTTS používá přesný český text a vybraný hlasový profil."
+            "Hlas generuje pouze lokální XTTS-v2. OpenAI se používá jen pro překlad EN→CZ, pokud chybí české SRT."
         ))
         self.voice_instruction = QPlainTextEdit()
         self.voice_instruction.setPlaceholderText("Vznikne po přípravě textů…")
@@ -521,26 +473,9 @@ class MainWindow(QMainWindow):
 
         self.output.setText(data.get("output", ""))
         self.text_model.setCurrentText(data.get("text_model", "gpt-5.6-luna"))
-        self.tts_model.setCurrentText(data.get("tts_model", "gpt-realtime-2.1-mini"))
-        self.voice.setCurrentText(data.get("voice", "marin"))
-
-        provider_i = self.tts_provider.findData(data.get("tts_provider", "openai"))
-        self.tts_provider.setCurrentIndex(provider_i if provider_i >= 0 else 0)
-
-        timing_i = self.timing_mode.findData(data.get("timing_mode", "adaptive"))
-        self.timing_mode.setCurrentIndex(timing_i if timing_i >= 0 else 0)
-        self.verify_tts_text.setChecked(bool(data.get("verify_tts_text", True)))
         self.match_srt_duration.setChecked(bool(data.get("match_srt_duration", True)))
         self.max_tempo_factor.setValue(float(data.get("max_tempo_factor", 1.50)))
         self.cache_enabled.setChecked(bool(data.get("cache_enabled", True)))
-
-        self.fallback_on_mismatch.setChecked(bool(data.get("fallback_on_mismatch", True)))
-        fallback_i = self.fallback_provider.findData(data.get("fallback_provider", "legacy_openai"))
-        self.fallback_provider.setCurrentIndex(fallback_i if fallback_i >= 0 else 0)
-        self.fallback_on_api_error.setChecked(bool(data.get("fallback_on_api_error", False)))
-        self.fallback_tts_model.setCurrentText(
-            data.get("fallback_tts_model", "gpt-4o-mini-tts-2025-12-15")
-        )
 
         self.xtts_home.setText(data.get("xtts_home", str(default_xtts_home())))
         device_i = self.xtts_device.findData(data.get("xtts_device", "auto"))
@@ -571,18 +506,9 @@ class MainWindow(QMainWindow):
         data = {
             "output": self.output.text(),
             "text_model": self.text_model.currentText().strip(),
-            "tts_provider": self.tts_provider.currentData() or "openai",
-            "tts_model": self.tts_model.currentText().strip(),
-            "voice": self.voice.currentText(),
-            "timing_mode": self.timing_mode.currentData() or "adaptive",
-            "verify_tts_text": self.verify_tts_text.isChecked(),
             "match_srt_duration": self.match_srt_duration.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
-            "fallback_on_mismatch": self.fallback_on_mismatch.isChecked(),
-            "fallback_provider": self.fallback_provider.currentData() or "legacy_openai",
-            "fallback_on_api_error": self.fallback_on_api_error.isChecked(),
-            "fallback_tts_model": self.fallback_tts_model.currentText().strip(),
             "xtts_home": self.xtts_home.text(),
             "xtts_device": self.xtts_device.currentData() or "auto",
             "xtts_profile": self.xtts_profile.currentText(),
@@ -620,14 +546,9 @@ class MainWindow(QMainWindow):
             "tts_model": self.tts_model.currentText().strip(),
             "voice": self.voice.currentText(),
             "timing_mode": self.timing_mode.currentData() or "adaptive",
-            "verify_tts_text": self.verify_tts_text.isChecked(),
             "match_srt_duration": self.match_srt_duration.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
-            "fallback_on_mismatch": self.fallback_on_mismatch.isChecked(),
-            "fallback_provider": self.fallback_provider.currentData() or "xtts",
-            "fallback_on_api_error": self.fallback_on_api_error.isChecked(),
-            "fallback_tts_model": self.fallback_tts_model.currentText().strip(),
             "xtts_home": self.xtts_home.text() or str(default_xtts_home()),
             "xtts_device": self.xtts_device.currentData() or "auto",
             "xtts_profile": self.xtts_profile.currentText(),
@@ -643,32 +564,19 @@ class MainWindow(QMainWindow):
     def _validate(self, mode: str) -> bool:
         p = self._params()
         required: list[tuple[str, str]] = []
-        if mode == "prepare":
-            required.append(("OpenAI API key", p["api_key"]))
+
+        if mode in {"prepare", "full"}:
             if not p["cz_srt"] and not p["en_srt"]:
                 required.append(("CZ nebo EN SRT", ""))
-        elif mode == "full":
+            if not p["cz_srt"] and p["en_srt"] and not p["api_key"]:
+                required.append(("OpenAI API key pro EN→CZ překlad", p["api_key"]))
+
+        if mode in {"full", "render", "regenerate"}:
             required += [
-                ("OpenAI API key", p["api_key"]),
                 ("Video", p["video"]),
                 ("Výstupní složka", p["output_dir"]),
+                ("XTTS hlasový profil", p["xtts_profile"]),
             ]
-            if not p["cz_srt"] and not p["en_srt"]:
-                required.append(("CZ nebo EN SRT", ""))
-        elif mode in {"render", "regenerate"}:
-            required += [("Video", p["video"]), ("Výstupní složka", p["output_dir"])]
-            if p["tts_provider"] == "openai" and not p["api_key"]:
-                required.append(("OpenAI API key", p["api_key"]))
-
-        if p["tts_provider"] == "xtts" and not p["xtts_profile"] and mode not in {"prepare"}:
-            required.append(("XTTS hlasový profil", p["xtts_profile"]))
-        if (
-            p["fallback_on_mismatch"]
-            and p["fallback_provider"] == "xtts"
-            and not p["xtts_profile"]
-            and mode in {"full", "render", "regenerate"}
-        ):
-            required.append(("XTTS hlasový profil pro fallback", p["xtts_profile"]))
 
         missing = [name for name, value in required if not value]
         bad_files: list[str] = []
