@@ -50,7 +50,9 @@ class Worker(QObject):
             p = self.params
             pipe = DubberPipeline(
                 api_key=p["api_key"], text_model=p["text_model"], tts_model=p["tts_model"],
-                voice=p["voice"], log=self.log.emit, progress=self.progress.emit,
+                voice=p["voice"], timing_mode=p["timing_mode"],
+                verify_tts_text=p["verify_tts_text"],
+                log=self.log.emit, progress=self.progress.emit,
             )
             if self.mode in {"prepare", "full"}:
                 segments, instruction = pipe.prepare(
@@ -150,13 +152,36 @@ class MainWindow(QMainWindow):
 
         self.text_model = QComboBox(); self.text_model.setEditable(True)
         self.text_model.addItems(["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"])
+
         self.tts_model = QComboBox(); self.tts_model.setEditable(True)
-        self.tts_model.addItems(["gpt-4o-mini-tts", "gpt-4o-mini-tts-2025-12-15"])
+        self.tts_model.addItems([
+            "gpt-realtime-2.1-mini",
+            "gpt-realtime-2.1",
+            "gpt-4o-mini-tts-2025-12-15",
+        ])
+
         self.voice = QComboBox()
-        self.voice.addItems(["marin", "cedar", "coral", "sage", "shimmer", "nova", "alloy", "ash", "ballad", "echo", "fable", "onyx", "verse"])
+        self.voice.addItems(["marin", "cedar", "coral", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "verse"])
+
+        self.timing_mode = QComboBox()
+        self.timing_mode.addItem("Adaptivní – model + jemné dorovnání", "adaptive")
+        self.timing_mode.addItem("Pouze model – bez FFmpeg zrychlení", "model_only")
+        self.timing_mode.addItem("Přesné – těsnější finální dorovnání", "precise")
+
+        self.verify_tts_text = QCheckBox("Ověřit transkript vygenerovaného audia proti textu titulku")
+        self.verify_tts_text.setChecked(True)
+
         form.addRow("Model pro text", self.text_model)
-        form.addRow("TTS model", self.tts_model)
+        form.addRow("Hlasový model", self.tts_model)
         form.addRow("Hlas", self.voice)
+        form.addRow("Časování TTS", self.timing_mode)
+        form.addRow("Kontrola textu", self.verify_tts_text)
+        realtime_info = QLabel(
+            "Doporučeno: gpt-realtime-2.1-mini. Jedna Realtime session drží stejný hlas pro celé video; "
+            "cílová délka každého titulku se posílá přímo modelu."
+        )
+        realtime_info.setWordWrap(True)
+        form.addRow("", realtime_info)
 
         audio_info = QLabel("Stopa 1: původní zvuk • Stopa 2: Český dabing")
         self.cz_only = QCheckBox("Vytvořit navíc variantu pouze s českým hlasem"); self.cz_only.setChecked(True)
@@ -202,8 +227,15 @@ class MainWindow(QMainWindow):
             data = {}
         self.output.setText(data.get("output", ""))
         self.text_model.setCurrentText(data.get("text_model", "gpt-5.6-luna"))
-        self.tts_model.setCurrentText(data.get("tts_model", "gpt-4o-mini-tts"))
+        saved_tts = data.get("tts_model", "gpt-realtime-2.1-mini")
+        if saved_tts == "gpt-4o-mini-tts":
+            saved_tts = "gpt-realtime-2.1-mini"
+        self.tts_model.setCurrentText(saved_tts)
         self.voice.setCurrentText(data.get("voice", "marin"))
+        timing = data.get("timing_mode", "adaptive")
+        timing_i = self.timing_mode.findData(timing)
+        self.timing_mode.setCurrentIndex(timing_i if timing_i >= 0 else 0)
+        self.verify_tts_text.setChecked(bool(data.get("verify_tts_text", True)))
         self.cz_only.setChecked(bool(data.get("cz_only", True)))
         try:
             saved = keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
@@ -218,6 +250,8 @@ class MainWindow(QMainWindow):
         data = {
             "output": self.output.text(), "text_model": self.text_model.currentText().strip(),
             "tts_model": self.tts_model.currentText().strip(), "voice": self.voice.currentText(),
+            "timing_mode": self.timing_mode.currentData() or "adaptive",
+            "verify_tts_text": self.verify_tts_text.isChecked(),
             "cz_only": self.cz_only.isChecked(),
         }
         settings_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -236,7 +270,10 @@ class MainWindow(QMainWindow):
             "transcript_en": self.tr_en.text(), "transcript_cz": self.tr_cz.text(),
             "output_dir": self.output.text(), "api_key": self.api_key.text().strip(),
             "text_model": self.text_model.currentText().strip(), "tts_model": self.tts_model.currentText().strip(),
-            "voice": self.voice.currentText(), "cz_only": self.cz_only.isChecked(),
+            "voice": self.voice.currentText(),
+            "timing_mode": self.timing_mode.currentData() or "adaptive",
+            "verify_tts_text": self.verify_tts_text.isChecked(),
+            "cz_only": self.cz_only.isChecked(),
         }
 
     def _validate(self, render: bool = False) -> bool:
