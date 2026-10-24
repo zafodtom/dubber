@@ -608,8 +608,16 @@ class MainWindow(QMainWindow):
     def _validate(self, mode: str) -> bool:
         p = self._params()
         required: list[tuple[str, str]] = []
-        if mode in {"prepare", "full"}:
+        if mode == "prepare":
             required.append(("OpenAI API key", p["api_key"]))
+            if not p["cz_srt"] and not p["en_srt"]:
+                required.append(("CZ nebo EN SRT", ""))
+        elif mode == "full":
+            required += [
+                ("OpenAI API key", p["api_key"]),
+                ("Video", p["video"]),
+                ("Výstupní složka", p["output_dir"]),
+            ]
             if not p["cz_srt"] and not p["en_srt"]:
                 required.append(("CZ nebo EN SRT", ""))
         elif mode in {"render", "regenerate"}:
