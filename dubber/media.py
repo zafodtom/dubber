@@ -456,9 +456,18 @@ def transfer_source_pause_rhythm(
         for (a, b), pause_seconds in zip(dub_pauses, desired):
             a_i = max(cursor, min(len(samples), int(round(a * rate))))
             b_i = max(a_i, min(len(samples), int(round(b * rate))))
-            output.extend(samples[cursor:a_i])
-            output.extend([0] * int(round(pause_seconds * rate)))
+            original_pause = max(0.0, (b_i - a_i) / rate)
+            extra_pause = max(0.0, pause_seconds - original_pause)
+
+            # Preserve the original low-energy waveform completely. Inserting
+            # extra silence in the middle of the detected pause avoids cutting
+            # breath/noise/consonant tails at the pause boundaries.
+            mid_i = a_i + (b_i - a_i) // 2
+            output.extend(samples[cursor:mid_i])
+            output.extend([0] * int(round(extra_pause * rate)))
+            output.extend(samples[mid_i:b_i])
             cursor = b_i
+
         output.extend(samples[cursor:])
         _write_pcm16_mono(output_wav, rate, output)
 
