@@ -91,6 +91,7 @@ def test_realtime_refusal_uses_legacy_fallback(tmp_path, monkeypatch) -> None:
         tts_model="gpt-realtime-2.1-mini",
         voice="marin",
         fallback_on_mismatch=True,
+        fallback_provider="legacy_openai",
         fallback_tts_model="gpt-4o-mini-tts-2025-12-15",
     )
     monkeypatch.setattr(pipe.ai, "speech_session", lambda **kwargs: Primary())
