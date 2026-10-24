@@ -118,10 +118,6 @@ The scenario table has an **XTTS profil** column. Empty / `(výchozí)` uses the
 
 ## Provider modes
 
-### OpenAI TTS
-
-Existing behavior remains available.
-
 ### Local XTTS-v2
 
 Pipeline:
@@ -281,3 +277,10 @@ set DUBBER_XTTS_MALE_WAV=C:\path\male.wav
 ```
 
 The integration test contains ordinary, vulgar, and an exact explicit test line previously supplied for Dubber testing. Those strings are not rewritten by the test.
+
+
+## XTTS-only voice architecture
+
+OpenAI Realtime/Speech TTS and legacy voice fallback are no longer part of Dubber. This removes the content-refusal path from voice rendering and also removes the WebSocket runtime dependency.
+
+For timing, Dubber prefers re-generating XTTS with a calibrated native speed. It does not slow an already generated short WAV with FFmpeg. A take that remains short after calibration is kept natural and the remaining subtitle window stays silent.
