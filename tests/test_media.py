@@ -313,3 +313,31 @@ def test_source_pause_rhythm_does_not_expand_micro_gaps(tmp_path: Path) -> None:
 
     assert metrics["added_pause"] == 0.0
     assert abs(after - before) < 0.03
+
+
+
+def test_pause_rhythm_preserves_original_pause_waveform_edges(tmp_path: Path) -> None:
+    source_wav = tmp_path / "source_edges.wav"
+    dub = tmp_path / "dub_edges.wav"
+    video = tmp_path / "source_edges.mp4"
+    fitted = tmp_path / "fitted_edges.wav"
+
+    _write_phrase_pair(source_wav, 0.70)
+    _write_phrase_pair(dub, 0.20)
+    subprocess.run([
+        ffmpeg_exe(), "-hide_banner", "-nostdin", "-y",
+        "-f", "lavfi", "-i", "color=c=black:s=160x90:d=1.70",
+        "-i", str(source_wav),
+        "-shortest", "-c:v", "mpeg4", "-c:a", "aac",
+        str(video),
+    ], check=True, capture_output=True, timeout=30)
+
+    before = wav_duration(dub)
+    metrics = transfer_source_pause_rhythm(video, 0.0, 1.70, dub, fitted)
+    after = wav_duration(fitted)
+
+    assert metrics["added_pause"] > 0.0
+    assert after > before
+    # Only inserted silence may increase duration; existing spoken/pause audio
+    # must not be removed or shortened.
+    assert after - before <= 0.31
