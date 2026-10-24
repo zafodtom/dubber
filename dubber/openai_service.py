@@ -452,10 +452,14 @@ class OpenAIService:
         )
 
     def analyze_voice(self, transcript_en: str, transcript_cz: str, segments: list[DubbingSegment]) -> str:
-        excerpt = "\n".join(s.source_text for s in segments[:24])
-        tail = "\n".join(s.source_text for s in segments[-8:])
-        context = (transcript_en or excerpt)[:14000]
-        cz = (transcript_cz or "")[:7000]
+        source_excerpt = "\n".join(s.source_text for s in segments[:24] if s.source_text)
+        source_tail = "\n".join(s.source_text for s in segments[-8:] if s.source_text)
+        czech_excerpt = "\n".join(s.czech_text for s in segments[:24] if s.czech_text)
+        czech_tail = "\n".join(s.czech_text for s in segments[-8:] if s.czech_text)
+        context = (transcript_en or source_excerpt)[:14000]
+        cz = (transcript_cz or czech_excerpt)[:7000]
+        excerpt = source_excerpt or czech_excerpt
+        tail = source_tail or czech_tail
         prompt = f"""
 You are preparing Czech AI dubbing for an adult video. Analyze ONLY speaking style and delivery.
 Return strict JSON with one field: {{"voice_instruction":"..."}}.
