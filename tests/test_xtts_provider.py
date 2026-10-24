@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from dubber.models import DubbingSegment
-from dubber.openai_service import SpeechTake
 from dubber.pipeline import DubberPipeline
 from dubber.tts_cache import TTSCache
 from dubber.tts_provider import GenerationCancelled, TTSTake, TTSProviderError
@@ -76,29 +75,6 @@ def _patch_media(monkeypatch) -> None:
     )
 
 
-class _PrimaryRefusal:
-    provider_id = "openai"
-    model_id = "gpt-realtime-2.1-mini"
-    device = "cloud"
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return None
-
-    def synthesize(self, text, output_wav, **kwargs):
-        _write_wav(Path(output_wav))
-        return SpeechTake(
-            transcript="Omlouvám se, ale tohle nemůžu namluvit.",
-            text_match=False,
-            refusal=True,
-            provider_id="openai",
-            model_id=self.model_id,
-            device="cloud",
-        )
-
-
 class _FakeXtts:
     provider_id = "xtts"
     model_id = "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r3"
@@ -150,38 +126,6 @@ def _segment(text: str = "Přesný český text.") -> DubbingSegment:
     )
 
 
-def test_openai_refusal_falls_back_to_xtts(tmp_path, monkeypatch) -> None:
-    _patch_media(monkeypatch)
-    pipe = DubberPipeline(
-        api_key="sk-test",
-        text_model="gpt-5.6-luna",
-        tts_model="gpt-realtime-2.1-mini",
-        voice="marin",
-        fallback_on_mismatch=True,
-        fallback_provider="xtts",
-        xtts_default_profile="Female 1",
-        cache_enabled=False,
-    )
-    monkeypatch.setattr(pipe.ai, "speech_session", lambda **kwargs: _PrimaryRefusal())
-    fake_xtts = _FakeXtts()
-    monkeypatch.setattr(pipe, "_xtts_session", lambda: fake_xtts)
-
-    seg = _segment()
-    pipe.render(
-        video=str(tmp_path / "source.mp4"),
-        segments=[seg],
-        voice_instruction="Natural.",
-        output_dir=str(tmp_path),
-        generate_cz_only=False,
-    )
-
-    assert fake_xtts.counter["calls"] == 1
-    assert seg.fallback_used is True
-    assert seg.fallback_reason == "content_refusal"
-    assert seg.tts_model_used == "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r3"
-    assert not seg.generation_error
-
-
 def test_xtts_cache_reuses_same_dialog_and_invalidates_changed_text(tmp_path, monkeypatch) -> None:
     _patch_media(monkeypatch)
     counter = {"calls": 0}
@@ -190,9 +134,6 @@ def test_xtts_cache_reuses_same_dialog_and_invalidates_changed_text(tmp_path, mo
     pipe = DubberPipeline(
         api_key="sk-test",
         text_model="gpt-5.6-luna",
-        tts_model="gpt-realtime-2.1-mini",
-        voice="marin",
-        tts_provider="xtts",
         xtts_default_profile="Female 1",
         cache_enabled=True,
     )
@@ -241,9 +182,6 @@ def test_force_regeneration_bypasses_cache(tmp_path, monkeypatch) -> None:
     pipe = DubberPipeline(
         api_key="sk-test",
         text_model="gpt-5.6-luna",
-        tts_model="gpt-realtime-2.1-mini",
-        voice="marin",
-        tts_provider="xtts",
         xtts_default_profile="Female 1",
         cache_enabled=True,
     )
@@ -280,9 +218,6 @@ def test_local_model_failure_marks_segment(tmp_path, monkeypatch) -> None:
     pipe = DubberPipeline(
         api_key="sk-test",
         text_model="gpt-5.6-luna",
-        tts_model="gpt-realtime-2.1-mini",
-        voice="marin",
-        tts_provider="xtts",
         xtts_default_profile="Female 1",
         cache_enabled=False,
     )
@@ -316,9 +251,6 @@ def test_batch_cancel_preserves_completed_cache(tmp_path, monkeypatch) -> None:
     pipe = DubberPipeline(
         api_key="sk-test",
         text_model="gpt-5.6-luna",
-        tts_model="gpt-realtime-2.1-mini",
-        voice="marin",
-        tts_provider="xtts",
         xtts_default_profile="Female 1",
         cache_enabled=True,
         cancel=lambda: cancel_state["cancel"],
@@ -417,48 +349,6 @@ def test_python_probe_rejects_unsupported_or_32bit(monkeypatch, tmp_path: Path) 
     assert manager._probe_compatible_python(["python.exe"]) == (3, 13, 64)
 
 
-def test_openai_session_network_failure_can_fall_back_to_xtts(tmp_path, monkeypatch) -> None:
-    _patch_media(monkeypatch)
-    fake_xtts = _FakeXtts()
-
-    class BrokenPrimary:
-        def __enter__(self):
-            raise TTSProviderError("network down", kind="network", retryable=True)
-
-        def __exit__(self, *args):
-            return None
-
-    pipe = DubberPipeline(
-        api_key="sk-test",
-        text_model="gpt-5.6-luna",
-        tts_model="gpt-realtime-2.1-mini",
-        voice="marin",
-        tts_provider="openai",
-        fallback_on_mismatch=True,
-        fallback_provider="xtts",
-        fallback_on_api_error=True,
-        xtts_default_profile="Female 1",
-        cache_enabled=False,
-    )
-    monkeypatch.setattr(pipe.ai, "speech_session", lambda **kwargs: BrokenPrimary())
-    monkeypatch.setattr(pipe, "_xtts_session", lambda: fake_xtts)
-
-    seg = _segment("Síťový fallback.")
-    pipe.render(
-        video=str(tmp_path / "source.mp4"),
-        segments=[seg],
-        voice_instruction="Natural.",
-        output_dir=str(tmp_path),
-        generate_cz_only=False,
-    )
-
-    assert fake_xtts.counter["calls"] == 1
-    assert seg.fallback_used is True
-    assert seg.fallback_reason == "primary_session_network"
-    assert seg.tts_model_used == "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r3"
-
-
-
 def test_xtts_auto_prefers_cpu_for_4gb_gpu(monkeypatch, tmp_path: Path) -> None:
     manager = XttsManager(tmp_path / "xtts")
     monkeypatch.setattr(manager, "_detect_nvidia_vram_gb", lambda: 4.0)
@@ -532,7 +422,7 @@ def test_locked_subtitle_window_is_exact_target_without_borrowing_gap() -> None:
     assert DubberPipeline._available_seconds(segments, 1) == pytest.approx(2.0)
 
 
-def test_short_xtts_take_is_stretched_only_with_safe_limit(tmp_path, monkeypatch) -> None:
+def test_short_xtts_take_is_not_post_stretched(tmp_path, monkeypatch) -> None:
     _patch_media(monkeypatch)
     calls = {"count": 0}
 
@@ -552,9 +442,6 @@ def test_short_xtts_take_is_stretched_only_with_safe_limit(tmp_path, monkeypatch
     pipe = DubberPipeline(
         api_key="sk-test",
         text_model="gpt-5.6-luna",
-        tts_model="gpt-realtime-2.1-mini",
-        voice="marin",
-        tts_provider="xtts",
         xtts_default_profile="Female 1",
         match_srt_duration=True,
         cache_enabled=False,
@@ -570,6 +457,7 @@ def test_short_xtts_take_is_stretched_only_with_safe_limit(tmp_path, monkeypatch
         generate_cz_only=False,
     )
 
-    assert calls["count"] == 2
-    assert 1.80 <= seg.audio_duration <= 1.90
+    assert calls["count"] == 3
+    assert 1.35 <= seg.audio_duration <= 1.45
     assert seg.timing_warning
+    assert "umělé zpomalování" in seg.timing_warning
