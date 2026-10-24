@@ -33,6 +33,11 @@ def _patch_media(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         pipeline_module,
+        "soften_xtts_tail",
+        lambda src, dst: Path(dst).write_bytes(Path(src).read_bytes()),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
         "polish_xtts_audio",
         lambda src, dst: Path(dst).write_bytes(Path(src).read_bytes()),
     )
