@@ -68,7 +68,7 @@ class _PrimaryRefusal:
 
 class _FakeXtts:
     provider_id = "xtts"
-    model_id = "xtts-v2-2.0.3+coqui-tts-0.28.0"
+    model_id = "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r2"
     device = "cpu"
 
     def __init__(self, counter: dict[str, int] | None = None):
@@ -143,7 +143,7 @@ def test_openai_refusal_falls_back_to_xtts(tmp_path, monkeypatch) -> None:
     assert fake_xtts.counter["calls"] == 1
     assert seg.fallback_used is True
     assert seg.fallback_reason == "content_refusal"
-    assert seg.tts_model_used == "xtts-v2-2.0.3+coqui-tts-0.28.0"
+    assert seg.tts_model_used == "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r2"
     assert not seg.generation_error
 
 
@@ -420,7 +420,7 @@ def test_openai_session_network_failure_can_fall_back_to_xtts(tmp_path, monkeypa
     assert fake_xtts.counter["calls"] == 1
     assert seg.fallback_used is True
     assert seg.fallback_reason == "primary_session_network"
-    assert seg.tts_model_used == "xtts-v2-2.0.3+coqui-tts-0.28.0"
+    assert seg.tts_model_used == "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r2"
 
 
 
