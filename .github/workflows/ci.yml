@@ -41,6 +41,7 @@ jobs:
           pyinstaller --noconfirm --clean --windowed --name Dubber
           --collect-all imageio_ffmpeg
           --collect-submodules keyring.backends
+          --collect-submodules websocket
           app.py
       - name: Upload Windows build
         continue-on-error: true
