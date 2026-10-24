@@ -22,6 +22,7 @@ LogFn = Callable[[str], None]
 class SpeechTake:
     transcript: str = ""
     text_match: bool | None = None
+    refusal: bool = False
 
 
 def _spoken_normalized(value: str) -> str:
@@ -34,6 +35,21 @@ def spoken_text_matches(expected: str, actual: str) -> bool:
     a = _spoken_normalized(expected)
     b = _spoken_normalized(actual)
     return bool(a) and a == b
+
+
+def looks_like_refusal(transcript: str) -> bool:
+    """Detect common refusal-style speech returned instead of the requested script."""
+    t = unicodedata.normalize("NFKC", transcript or "").casefold()
+    markers = (
+        "i can't help", "i can’t help", "i cannot help", "i can't repeat",
+        "i can’t repeat", "i can't say", "i can’t say", "i can't fulfill",
+        "i can’t fulfill", "i'm sorry", "i’m sorry", "sorry, but",
+        "nemůžu", "nemohu", "nemůžeme", "nemuzu", "nemohu pokračovat",
+        "omlouvám se", "omlouvam se", "je mi líto", "je mi lito",
+        "explicitní obsah", "explicitni obsah", "sexuální obsah", "sexualni obsah",
+        "tohle nemůžu", "tohle nemohu", "s tímhle nemůžu", "s tímto obsahem",
+    )
+    return any(marker in t for marker in markers)
 
 
 class RealtimeSpeechSession:
@@ -229,10 +245,13 @@ class RealtimeSpeechSession:
             wav.writeframes(bytes(audio))
 
         match: bool | None = None
+        refusal = False
+        if transcript:
+            refusal = looks_like_refusal(transcript)
         if verify_text and transcript:
             match = spoken_text_matches(text, transcript)
 
-        return SpeechTake(transcript=transcript, text_match=match)
+        return SpeechTake(transcript=transcript, text_match=match, refusal=refusal)
 
 
 class LegacySpeechSession:
@@ -291,7 +310,7 @@ class LegacySpeechSession:
             speed=1.0,
         ) as response:
             response.stream_to_file(out)
-        return SpeechTake(transcript="", text_match=None)
+        return SpeechTake(transcript="", text_match=None, refusal=False)
 
 
 class OpenAIService:
@@ -337,6 +356,22 @@ class OpenAIService:
         return LegacySpeechSession(
             client=self.client,
             model=self.tts_model,
+            voice=voice,
+            voice_instruction=voice_instruction,
+            log=log,
+        )
+
+    def legacy_speech_session(
+        self,
+        *,
+        model: str,
+        voice: str,
+        voice_instruction: str,
+        log: LogFn | None = None,
+    ) -> LegacySpeechSession:
+        return LegacySpeechSession(
+            client=self.client,
+            model=model,
             voice=voice,
             voice_instruction=voice_instruction,
             log=log,
