@@ -32,7 +32,7 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
     assert window.timing_mode.currentData() == "adaptive"
     assert window.verify_tts_text.isChecked()
     assert window.fallback_on_mismatch.isChecked()
-    assert window.fallback_provider.currentData() == "xtts"
+    assert window.fallback_provider.currentData() == "legacy_openai"
     assert window.cache_enabled.isChecked()
     assert window.fallback_tts_model.currentText() == "gpt-4o-mini-tts-2025-12-15"
     window.close()
