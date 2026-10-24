@@ -362,6 +362,8 @@ class XttsSession:
         env["TTS_HOME"] = str(self.home / "tts")
         env["HF_HOME"] = str(self.home / "huggingface")
         env["COQUI_TOS_AGREED"] = "1"
+        env["HF_HUB_OFFLINE"] = "1"
+        env["TRANSFORMERS_OFFLINE"] = "1"
 
         self.log(f"XTTS: spouštím lokální worker ({self.requested_device})…")
         self.proc = subprocess.Popen(
