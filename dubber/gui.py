@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
+import tempfile
+import threading
 import traceback
 from dataclasses import asdict
 from pathlib import Path
@@ -10,13 +14,22 @@ import keyring
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem,
-    QTabWidget, QVBoxLayout, QWidget,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTableWidget,
+    QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .models import DubbingSegment, seconds_to_ts
 from .pipeline import DubberPipeline
+from .tts_provider import GenerationCancelled
+from .xtts import (
+    MODEL_DOWNLOAD_GB,
+    XttsManager,
+    XttsProfileStore,
+    XttsSession,
+    XttsVoiceProfile,
+    default_xtts_home,
+)
 
 APP_NAME = "Dubber"
 KEYRING_SERVICE = "Dubber OpenAI API"
@@ -33,33 +46,111 @@ class Worker(QObject):
     log = Signal(str)
     progress = Signal(int)
     prepared = Signal(object, str)
+    segments_updated = Signal(object)
     finished = Signal(object)
     failed = Signal(str)
+    cancelled = Signal(str)
     done = Signal()
 
-    def __init__(self, mode: str, params: dict, segments: list[dict] | None = None, voice_instruction: str = "") -> None:
+    def __init__(
+        self,
+        mode: str,
+        params: dict,
+        segments: list[dict] | None = None,
+        voice_instruction: str = "",
+        force_segment_ids: set[str] | None = None,
+    ) -> None:
         super().__init__()
         self.mode = mode
         self.params = params
         self.segment_dicts = segments or []
         self.voice_instruction = voice_instruction
+        self.force_segment_ids = set(force_segment_ids or set())
+        self.cancel_event = threading.Event()
+
+    @Slot()
+    def cancel(self) -> None:
+        self.cancel_event.set()
+        self.log.emit("Požadavek na přerušení přijat; dokončené segmenty zůstanou v cache.")
 
     @Slot()
     def run(self) -> None:
+        segments: list[DubbingSegment] = []
         try:
             p = self.params
+
+            if self.mode == "xtts_status":
+                status = XttsManager(p["xtts_home"], log=self.log.emit).status()
+                self.finished.emit({"utility": "xtts_status", **asdict(status)})
+                return
+
+            if self.mode == "xtts_install":
+                self.log.emit(
+                    f"Instaluji XTTS-v2. Model má přibližně {MODEL_DOWNLOAD_GB:.1f} GB; "
+                    "první instalace může stáhnout i velké PyTorch závislosti."
+                )
+                status = XttsManager(p["xtts_home"], log=self.log.emit).install(
+                    accept_cpml=p["xtts_accept_cpml"],
+                    device=p["xtts_device"],
+                )
+                self.finished.emit({"utility": "xtts_install", **asdict(status)})
+                return
+
+            if self.mode == "xtts_test":
+                profiles = XttsProfileStore().load()
+                output = Path(tempfile.gettempdir()) / "dubber_xtts_voice_test.wav"
+                with XttsSession(
+                    home=p["xtts_home"],
+                    device=p["xtts_device"],
+                    profiles=profiles,
+                    default_profile=p["xtts_profile"],
+                    log=self.log.emit,
+                    cancel=self.cancel_event.is_set,
+                ) as session:
+                    take = session.synthesize(
+                        "Toto je test lokálního českého hlasu v aplikaci Dubber.",
+                        output,
+                        target_seconds=4.0,
+                        voice_profile=p["xtts_profile"],
+                        speed=p["xtts_speed"],
+                    )
+                self.finished.emit({
+                    "utility": "xtts_test",
+                    "test_wav": str(output),
+                    "device": take.device,
+                    "generation_seconds": take.generation_seconds,
+                })
+                return
+
             pipe = DubberPipeline(
-                api_key=p["api_key"], text_model=p["text_model"], tts_model=p["tts_model"],
-                voice=p["voice"], timing_mode=p["timing_mode"],
+                api_key=p["api_key"],
+                text_model=p["text_model"],
+                tts_model=p["tts_model"],
+                voice=p["voice"],
+                timing_mode=p["timing_mode"],
                 verify_tts_text=p["verify_tts_text"],
                 fallback_on_mismatch=p["fallback_on_mismatch"],
                 fallback_tts_model=p["fallback_tts_model"],
-                log=self.log.emit, progress=self.progress.emit,
+                tts_provider=p["tts_provider"],
+                fallback_provider=p["fallback_provider"],
+                fallback_on_api_error=p["fallback_on_api_error"],
+                xtts_home=p["xtts_home"],
+                xtts_device=p["xtts_device"],
+                xtts_default_profile=p["xtts_profile"],
+                xtts_speed=p["xtts_speed"],
+                cache_enabled=p["cache_enabled"],
+                force_segment_ids=self.force_segment_ids,
+                cancel=self.cancel_event.is_set,
+                log=self.log.emit,
+                progress=self.progress.emit,
             )
+
             if self.mode in {"prepare", "full"}:
                 segments, instruction = pipe.prepare(
-                    p["en_srt"], p.get("cz_srt") or None,
-                    p.get("transcript_en") or None, p.get("transcript_cz") or None,
+                    p["en_srt"],
+                    p.get("cz_srt") or None,
+                    p.get("transcript_en") or None,
+                    p.get("transcript_cz") or None,
                 )
                 self.prepared.emit([asdict(s) for s in segments], instruction)
                 if self.mode == "prepare":
@@ -69,11 +160,21 @@ class Worker(QObject):
                 instruction = self.voice_instruction
 
             result = pipe.render(
-                video=p["video"], segments=segments, voice_instruction=instruction,
-                output_dir=p["output_dir"], generate_cz_only=p["cz_only"],
+                video=p["video"],
+                segments=segments,
+                voice_instruction=instruction,
+                output_dir=p["output_dir"],
+                generate_cz_only=p["cz_only"],
             )
+            self.segments_updated.emit([asdict(s) for s in segments])
             self.finished.emit(result)
+        except GenerationCancelled as exc:
+            if segments:
+                self.segments_updated.emit([asdict(s) for s in segments])
+            self.cancelled.emit(str(exc))
         except Exception:
+            if segments:
+                self.segments_updated.emit([asdict(s) for s in segments])
             self.failed.emit(traceback.format_exc())
         finally:
             self.done.emit()
@@ -97,9 +198,18 @@ class FileRow(QWidget):
 
     def browse(self) -> None:
         if self.mode == "dir":
-            value = QFileDialog.getExistingDirectory(self, "Vyber výstupní složku", self.edit.text() or str(Path.home()))
+            value = QFileDialog.getExistingDirectory(
+                self,
+                "Vyber složku",
+                self.edit.text() or str(Path.home()),
+            )
         else:
-            value, _ = QFileDialog.getOpenFileName(self, "Vyber soubor", self.edit.text() or str(Path.home()), self.filt)
+            value, _ = QFileDialog.getOpenFileName(
+                self,
+                "Vyber soubor",
+                self.edit.text() or str(Path.home()),
+                self.filt,
+            )
         if value:
             self.edit.setText(value)
 
@@ -113,13 +223,16 @@ class FileRow(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Dubber – OpenAI český dabing")
-        self.resize(1180, 800)
+        self.setWindowTitle("Dubber – český AI dabing")
+        self.resize(1260, 880)
         self.segments: list[dict] = []
         self.thread: QThread | None = None
         self.worker: Worker | None = None
+        self.profile_store = XttsProfileStore()
         self._build_ui()
         self._load_settings()
+        self._refresh_profiles()
+        self._refresh_xtts_status()
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -128,9 +241,9 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.tabs, 1)
         self.setCentralWidget(root)
 
-        # INPUT TAB
         input_tab = QWidget()
         form = QFormLayout(input_tab)
+
         self.video = FileRow("file", "Video (*.mp4 *.mkv *.mov *.avi);;Všechny soubory (*)")
         self.en_srt = FileRow("file", "Titulky (*.srt);;Všechny soubory (*)")
         self.cz_srt = FileRow("file", "Titulky (*.srt);;Všechny soubory (*)", optional=True)
@@ -148,14 +261,22 @@ class MainWindow(QMainWindow):
         self.api_key.setEchoMode(QLineEdit.Password)
         self.save_key = QCheckBox("Uložit API klíč bezpečně do systémového úložiště")
         key_wrap = QWidget()
-        key_lay = QVBoxLayout(key_wrap); key_lay.setContentsMargins(0, 0, 0, 0)
-        key_lay.addWidget(self.api_key); key_lay.addWidget(self.save_key)
+        key_lay = QVBoxLayout(key_wrap)
+        key_lay.setContentsMargins(0, 0, 0, 0)
+        key_lay.addWidget(self.api_key)
+        key_lay.addWidget(self.save_key)
         form.addRow("OpenAI API key *", key_wrap)
 
-        self.text_model = QComboBox(); self.text_model.setEditable(True)
+        self.text_model = QComboBox()
+        self.text_model.setEditable(True)
         self.text_model.addItems(["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"])
 
-        self.tts_model = QComboBox(); self.tts_model.setEditable(True)
+        self.tts_provider = QComboBox()
+        self.tts_provider.addItem("OpenAI TTS", "openai")
+        self.tts_provider.addItem("Local XTTS-v2", "xtts")
+
+        self.tts_model = QComboBox()
+        self.tts_model.setEditable(True)
         self.tts_model.addItems([
             "gpt-realtime-2.1-mini",
             "gpt-realtime-2.1",
@@ -163,97 +284,210 @@ class MainWindow(QMainWindow):
         ])
 
         self.voice = QComboBox()
-        self.voice.addItems(["marin", "cedar", "coral", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "verse"])
+        self.voice.addItems([
+            "marin", "cedar", "coral", "sage", "shimmer",
+            "alloy", "ash", "ballad", "echo", "verse",
+        ])
 
         self.timing_mode = QComboBox()
         self.timing_mode.addItem("Adaptivní – model + jemné dorovnání", "adaptive")
         self.timing_mode.addItem("Pouze model – bez FFmpeg zrychlení", "model_only")
         self.timing_mode.addItem("Přesné – těsnější finální dorovnání", "precise")
 
-        self.verify_tts_text = QCheckBox("Ověřit transkript vygenerovaného audia proti textu titulku")
+        self.verify_tts_text = QCheckBox("Ověřit OpenAI transkript proti textu titulku")
         self.verify_tts_text.setChecked(True)
 
-        self.fallback_on_mismatch = QCheckBox("Při odmítnutí nebo změně textu použít legacy TTS")
-        self.fallback_on_mismatch.setChecked(True)
-        self.fallback_tts_model = QComboBox(); self.fallback_tts_model.setEditable(True)
-        self.fallback_tts_model.addItems(["gpt-4o-mini-tts-2025-12-15"])
+        self.cache_enabled = QCheckBox("Používat persistentní TTS cache")
+        self.cache_enabled.setChecked(True)
 
         form.addRow("Model pro text", self.text_model)
-        form.addRow("Hlasový model", self.tts_model)
-        form.addRow("Hlas", self.voice)
+        form.addRow("TTS provider", self.tts_provider)
+        form.addRow("OpenAI hlasový model", self.tts_model)
+        form.addRow("OpenAI hlas", self.voice)
         form.addRow("Časování TTS", self.timing_mode)
         form.addRow("Kontrola textu", self.verify_tts_text)
+        form.addRow("Cache", self.cache_enabled)
+
+        self.fallback_on_mismatch = QCheckBox("Automatický fallback při odmítnutí / selhání TTS")
+        self.fallback_on_mismatch.setChecked(True)
+        self.fallback_provider = QComboBox()
+        self.fallback_provider.addItem("Local XTTS-v2", "xtts")
+        self.fallback_provider.addItem("Legacy OpenAI TTS", "legacy_openai")
+        self.fallback_on_api_error = QCheckBox("Fallback i při síťové / quota / runtime chybě OpenAI")
+        self.fallback_on_api_error.setChecked(True)
+        self.fallback_tts_model = QComboBox()
+        self.fallback_tts_model.setEditable(True)
+        self.fallback_tts_model.addItems(["gpt-4o-mini-tts-2025-12-15"])
         form.addRow("Fallback", self.fallback_on_mismatch)
-        form.addRow("Fallback TTS model", self.fallback_tts_model)
-        realtime_info = QLabel(
-            "Doporučeno: gpt-realtime-2.1-mini. Jedna Realtime session drží stejný hlas pro celé video; "
-            "cílová délka každého titulku se posílá přímo modelu."
+        form.addRow("Fallback provider", self.fallback_provider)
+        form.addRow("Fallback pravidla", self.fallback_on_api_error)
+        form.addRow("Legacy fallback model", self.fallback_tts_model)
+
+        self.xtts_home = FileRow("dir", "", optional=True)
+        self.xtts_device = QComboBox()
+        self.xtts_device.addItem("Auto", "auto")
+        self.xtts_device.addItem("CPU", "cpu")
+        self.xtts_device.addItem("CUDA (pouze kompatibilní GPU/PyTorch)", "cuda")
+
+        self.xtts_profile = QComboBox()
+        self.xtts_speed = QDoubleSpinBox()
+        self.xtts_speed.setRange(0.50, 1.50)
+        self.xtts_speed.setSingleStep(0.05)
+        self.xtts_speed.setDecimals(2)
+        self.xtts_speed.setValue(1.0)
+
+        profile_wrap = QWidget()
+        profile_lay = QHBoxLayout(profile_wrap)
+        profile_lay.setContentsMargins(0, 0, 0, 0)
+        profile_lay.addWidget(self.xtts_profile, 1)
+        self.add_profile_btn = QPushButton("Přidat WAV…")
+        self.add_profile_btn.clicked.connect(self._add_xtts_profile)
+        self.remove_profile_btn = QPushButton("Odebrat")
+        self.remove_profile_btn.clicked.connect(self._remove_xtts_profile)
+        profile_lay.addWidget(self.add_profile_btn)
+        profile_lay.addWidget(self.remove_profile_btn)
+
+        self.xtts_status = QLabel("XTTS: zjišťuji stav…")
+        self.xtts_status.setWordWrap(True)
+        self.xtts_accept_cpml = QCheckBox(
+            "Souhlasím s Coqui Public Model License (XTTS-v2 je pouze pro nekomerční použití)"
         )
-        realtime_info.setWordWrap(True)
-        form.addRow("", realtime_info)
+        self.xtts_install_btn = QPushButton(f"Instalovat / stáhnout XTTS-v2 (~{MODEL_DOWNLOAD_GB:.1f} GB)")
+        self.xtts_install_btn.clicked.connect(self._install_xtts)
+        self.xtts_test_btn = QPushButton("Test hlasu")
+        self.xtts_test_btn.clicked.connect(self._test_xtts)
+        self.xtts_check_btn = QPushButton("Zkontrolovat stav")
+        self.xtts_check_btn.clicked.connect(self._refresh_xtts_status)
+
+        xtts_actions = QWidget()
+        xtts_actions_lay = QHBoxLayout(xtts_actions)
+        xtts_actions_lay.setContentsMargins(0, 0, 0, 0)
+        xtts_actions_lay.addWidget(self.xtts_install_btn)
+        xtts_actions_lay.addWidget(self.xtts_test_btn)
+        xtts_actions_lay.addWidget(self.xtts_check_btn)
+
+        form.addRow("XTTS data / model", self.xtts_home)
+        form.addRow("XTTS stav", self.xtts_status)
+        form.addRow("XTTS zařízení", self.xtts_device)
+        form.addRow("XTTS hlasový profil", profile_wrap)
+        form.addRow("XTTS rychlost", self.xtts_speed)
+        form.addRow("XTTS licence", self.xtts_accept_cpml)
+        form.addRow("XTTS správa", xtts_actions)
+
+        info = QLabel(
+            "XTTS-v2 běží v odděleném Python prostředí. Model se načte jednou pro celou dávku; "
+            "referenční hlas se klonuje z WAV a jeho embedding se v rámci dávky znovu používá."
+        )
+        info.setWordWrap(True)
+        form.addRow("", info)
 
         audio_info = QLabel("Stopa 1: původní zvuk • Stopa 2: Český dabing")
-        self.cz_only = QCheckBox("Vytvořit navíc variantu pouze s českým hlasem"); self.cz_only.setChecked(True)
+        self.cz_only = QCheckBox("Vytvořit navíc variantu pouze s českým hlasem")
+        self.cz_only.setChecked(True)
         form.addRow("Audio v hlavním MP4", audio_info)
         form.addRow("Další výstup", self.cz_only)
         self.tabs.addTab(input_tab, "1. Vstupy a nastavení")
 
-        # SCRIPT TAB
-        script_tab = QWidget(); script_lay = QVBoxLayout(script_tab)
-        script_lay.addWidget(QLabel("Instrukce pro TTS (OpenAI je automaticky vytvoří podle obsahu videa; lze ručně upravit):"))
-        self.voice_instruction = QPlainTextEdit(); self.voice_instruction.setPlaceholderText("Vznikne po přípravě textů…")
-        self.voice_instruction.setMaximumHeight(150)
+        script_tab = QWidget()
+        script_lay = QVBoxLayout(script_tab)
+        script_lay.addWidget(QLabel(
+            "Instrukce pro OpenAI hlas / analýzu stylu. XTTS používá přesný český text a vybraný hlasový profil."
+        ))
+        self.voice_instruction = QPlainTextEdit()
+        self.voice_instruction.setPlaceholderText("Vznikne po přípravě textů…")
+        self.voice_instruction.setMaximumHeight(130)
         script_lay.addWidget(self.voice_instruction)
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["ID", "Start", "Konec", "Okno [s]", "Český dabing", "Lokální intonace"])
-        hdr = self.table.horizontalHeader(); hdr.setSectionResizeMode(QHeaderView.ResizeToContents); hdr.setSectionResizeMode(4, QHeaderView.Stretch); hdr.setSectionResizeMode(5, QHeaderView.Stretch)
+
+        self.table = QTableWidget(0, 8)
+        self.table.setHorizontalHeaderLabels([
+            "ID", "Start", "Konec", "Okno [s]", "Český dabing",
+            "Lokální intonace", "XTTS profil", "Stav",
+        ])
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionResizeMode(QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(5, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(7, QHeaderView.Stretch)
         script_lay.addWidget(self.table, 1)
+
+        row_actions = QHBoxLayout()
+        self.regen_btn = QPushButton("Regenerovat vybranou repliku")
+        self.regen_btn.clicked.connect(self._regenerate_selected)
+        row_actions.addWidget(self.regen_btn)
+        row_actions.addStretch(1)
+        script_lay.addLayout(row_actions)
         self.tabs.addTab(script_tab, "2. Dabingový scénář")
 
-        # LOG TAB
-        log_tab = QWidget(); log_lay = QVBoxLayout(log_tab)
-        self.log_box = QPlainTextEdit(); self.log_box.setReadOnly(True)
+        log_tab = QWidget()
+        log_lay = QVBoxLayout(log_tab)
+        self.log_box = QPlainTextEdit()
+        self.log_box.setReadOnly(True)
         log_lay.addWidget(self.log_box)
         self.tabs.addTab(log_tab, "3. Průběh")
 
-        # BOTTOM CONTROLS
         controls = QHBoxLayout()
         self.prepare_btn = QPushButton("Připravit texty a styl hlasu")
         self.prepare_btn.clicked.connect(lambda: self._start("prepare"))
         self.render_btn = QPushButton("Vytvořit hotové video")
         self.render_btn.clicked.connect(self._render_clicked)
+        self.cancel_btn = QPushButton("■ Přerušit")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self._cancel)
         self.full_btn = QPushButton("▶ Spustit vše automaticky")
-        self.full_btn.setDefault(True); self.full_btn.clicked.connect(lambda: self._start("full"))
-        controls.addWidget(self.prepare_btn); controls.addWidget(self.render_btn); controls.addStretch(1); controls.addWidget(self.full_btn)
+        self.full_btn.setDefault(True)
+        self.full_btn.clicked.connect(lambda: self._start("full"))
+        controls.addWidget(self.prepare_btn)
+        controls.addWidget(self.render_btn)
+        controls.addWidget(self.cancel_btn)
+        controls.addStretch(1)
+        controls.addWidget(self.full_btn)
         outer.addLayout(controls)
-        self.progress = QProgressBar(); self.progress.setRange(0, 100); outer.addWidget(self.progress)
-        self.status = QLabel("Připraveno."); outer.addWidget(self.status)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        outer.addWidget(self.progress)
+        self.status = QLabel("Připraveno.")
+        outer.addWidget(self.status)
 
     def _load_settings(self) -> None:
         try:
             data = json.loads(settings_path().read_text(encoding="utf-8")) if settings_path().exists() else {}
         except Exception:
             data = {}
+
         self.output.setText(data.get("output", ""))
         self.text_model.setCurrentText(data.get("text_model", "gpt-5.6-luna"))
-        saved_tts = data.get("tts_model", "gpt-realtime-2.1-mini")
-        if saved_tts == "gpt-4o-mini-tts":
-            saved_tts = "gpt-realtime-2.1-mini"
-        self.tts_model.setCurrentText(saved_tts)
+        self.tts_model.setCurrentText(data.get("tts_model", "gpt-realtime-2.1-mini"))
         self.voice.setCurrentText(data.get("voice", "marin"))
-        timing = data.get("timing_mode", "adaptive")
-        timing_i = self.timing_mode.findData(timing)
+
+        provider_i = self.tts_provider.findData(data.get("tts_provider", "openai"))
+        self.tts_provider.setCurrentIndex(provider_i if provider_i >= 0 else 0)
+
+        timing_i = self.timing_mode.findData(data.get("timing_mode", "adaptive"))
         self.timing_mode.setCurrentIndex(timing_i if timing_i >= 0 else 0)
         self.verify_tts_text.setChecked(bool(data.get("verify_tts_text", True)))
+        self.cache_enabled.setChecked(bool(data.get("cache_enabled", True)))
+
         self.fallback_on_mismatch.setChecked(bool(data.get("fallback_on_mismatch", True)))
+        fallback_i = self.fallback_provider.findData(data.get("fallback_provider", "xtts"))
+        self.fallback_provider.setCurrentIndex(fallback_i if fallback_i >= 0 else 0)
+        self.fallback_on_api_error.setChecked(bool(data.get("fallback_on_api_error", True)))
         self.fallback_tts_model.setCurrentText(
             data.get("fallback_tts_model", "gpt-4o-mini-tts-2025-12-15")
         )
+
+        self.xtts_home.setText(data.get("xtts_home", str(default_xtts_home())))
+        device_i = self.xtts_device.findData(data.get("xtts_device", "auto"))
+        self.xtts_device.setCurrentIndex(device_i if device_i >= 0 else 0)
+        self.xtts_speed.setValue(float(data.get("xtts_speed", 1.0)))
+        self._saved_xtts_profile = data.get("xtts_profile", "")
         self.cz_only.setChecked(bool(data.get("cz_only", True)))
+
         try:
             saved = keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
             if saved:
-                self.api_key.setText(saved); self.save_key.setChecked(True)
+                self.api_key.setText(saved)
+                self.save_key.setChecked(True)
         except Exception:
             pass
         if not self.api_key.text() and os.getenv("OPENAI_API_KEY"):
@@ -261,12 +495,22 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self) -> None:
         data = {
-            "output": self.output.text(), "text_model": self.text_model.currentText().strip(),
-            "tts_model": self.tts_model.currentText().strip(), "voice": self.voice.currentText(),
+            "output": self.output.text(),
+            "text_model": self.text_model.currentText().strip(),
+            "tts_provider": self.tts_provider.currentData() or "openai",
+            "tts_model": self.tts_model.currentText().strip(),
+            "voice": self.voice.currentText(),
             "timing_mode": self.timing_mode.currentData() or "adaptive",
             "verify_tts_text": self.verify_tts_text.isChecked(),
+            "cache_enabled": self.cache_enabled.isChecked(),
             "fallback_on_mismatch": self.fallback_on_mismatch.isChecked(),
+            "fallback_provider": self.fallback_provider.currentData() or "xtts",
+            "fallback_on_api_error": self.fallback_on_api_error.isChecked(),
             "fallback_tts_model": self.fallback_tts_model.currentText().strip(),
+            "xtts_home": self.xtts_home.text(),
+            "xtts_device": self.xtts_device.currentData() or "auto",
+            "xtts_profile": self.xtts_profile.currentText(),
+            "xtts_speed": self.xtts_speed.value(),
             "cz_only": self.cz_only.isChecked(),
         }
         settings_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -274,37 +518,158 @@ class MainWindow(QMainWindow):
             if self.save_key.isChecked() and self.api_key.text().strip():
                 keyring.set_password(KEYRING_SERVICE, KEYRING_USER, self.api_key.text().strip())
             elif not self.save_key.isChecked():
-                try: keyring.delete_password(KEYRING_SERVICE, KEYRING_USER)
-                except Exception: pass
+                try:
+                    keyring.delete_password(KEYRING_SERVICE, KEYRING_USER)
+                except Exception:
+                    pass
         except Exception as exc:
             self._log(f"Varování: API klíč se nepodařilo uložit do keyringu: {exc}")
 
     def _params(self) -> dict:
         return {
-            "video": self.video.text(), "en_srt": self.en_srt.text(), "cz_srt": self.cz_srt.text(),
-            "transcript_en": self.tr_en.text(), "transcript_cz": self.tr_cz.text(),
-            "output_dir": self.output.text(), "api_key": self.api_key.text().strip(),
-            "text_model": self.text_model.currentText().strip(), "tts_model": self.tts_model.currentText().strip(),
+            "video": self.video.text(),
+            "en_srt": self.en_srt.text(),
+            "cz_srt": self.cz_srt.text(),
+            "transcript_en": self.tr_en.text(),
+            "transcript_cz": self.tr_cz.text(),
+            "output_dir": self.output.text(),
+            "api_key": self.api_key.text().strip(),
+            "text_model": self.text_model.currentText().strip(),
+            "tts_provider": self.tts_provider.currentData() or "openai",
+            "tts_model": self.tts_model.currentText().strip(),
             "voice": self.voice.currentText(),
             "timing_mode": self.timing_mode.currentData() or "adaptive",
             "verify_tts_text": self.verify_tts_text.isChecked(),
+            "cache_enabled": self.cache_enabled.isChecked(),
             "fallback_on_mismatch": self.fallback_on_mismatch.isChecked(),
+            "fallback_provider": self.fallback_provider.currentData() or "xtts",
+            "fallback_on_api_error": self.fallback_on_api_error.isChecked(),
             "fallback_tts_model": self.fallback_tts_model.currentText().strip(),
+            "xtts_home": self.xtts_home.text() or str(default_xtts_home()),
+            "xtts_device": self.xtts_device.currentData() or "auto",
+            "xtts_profile": self.xtts_profile.currentText(),
+            "xtts_speed": self.xtts_speed.value(),
+            "xtts_accept_cpml": self.xtts_accept_cpml.isChecked(),
             "cz_only": self.cz_only.isChecked(),
         }
 
-    def _validate(self, render: bool = False) -> bool:
+    def _validate(self, mode: str) -> bool:
         p = self._params()
-        required = [("OpenAI API key", p["api_key"]), ("Anglické SRT", p["en_srt"])]
-        if render:
+        required: list[tuple[str, str]] = []
+        if mode in {"prepare", "full"}:
+            required += [("OpenAI API key", p["api_key"]), ("Anglické SRT", p["en_srt"])]
+        elif mode in {"render", "regenerate"}:
             required += [("Video", p["video"]), ("Výstupní složka", p["output_dir"])]
+            if p["tts_provider"] == "openai" and not p["api_key"]:
+                required.append(("OpenAI API key", p["api_key"]))
+
+        if p["tts_provider"] == "xtts" and not p["xtts_profile"] and mode not in {"prepare"}:
+            required.append(("XTTS hlasový profil", p["xtts_profile"]))
+        if (
+            p["fallback_on_mismatch"]
+            and p["fallback_provider"] == "xtts"
+            and not p["xtts_profile"]
+            and mode in {"full", "render", "regenerate"}
+        ):
+            required.append(("XTTS hlasový profil pro fallback", p["xtts_profile"]))
+
         missing = [name for name, value in required if not value]
-        bad_files = [name for name, value in [("Video", p["video"]), ("Anglické SRT", p["en_srt"])] if value and not Path(value).exists()]
+        bad_files: list[str] = []
+        for name, value in [("Video", p["video"]), ("Anglické SRT", p["en_srt"])]:
+            if value and not Path(value).exists():
+                bad_files.append(name)
+
         if missing or bad_files:
-            msg = "Chybí: " + ", ".join(missing) if missing else ""
-            if bad_files: msg += ("\n" if msg else "") + "Soubor nebyl nalezen: " + ", ".join(bad_files)
-            QMessageBox.warning(self, APP_NAME, msg); return False
+            msg = "Chybí: " + ", ".join(dict.fromkeys(missing)) if missing else ""
+            if bad_files:
+                msg += ("\n" if msg else "") + "Soubor nebyl nalezen: " + ", ".join(bad_files)
+            QMessageBox.warning(self, APP_NAME, msg)
+            return False
         return True
+
+    def _refresh_profiles(self) -> None:
+        current = self.xtts_profile.currentText() if hasattr(self, "xtts_profile") else ""
+        wanted = current or getattr(self, "_saved_xtts_profile", "")
+        profiles = self.profile_store.load()
+        self.xtts_profile.blockSignals(True)
+        self.xtts_profile.clear()
+        self.xtts_profile.addItems(sorted(profiles))
+        if wanted:
+            self.xtts_profile.setCurrentText(wanted)
+        self.xtts_profile.blockSignals(False)
+
+        if hasattr(self, "table") and self.table.rowCount():
+            self._fill_table(self.segments)
+
+    def _add_xtts_profile(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Vyber referenční WAV pro XTTS",
+            str(Path.home()),
+            "WAV audio (*.wav);;Všechny soubory (*)",
+        )
+        if not path:
+            return
+        default_name = Path(path).stem
+        name, ok = QInputDialog.getText(self, "XTTS profil", "Název hlasového profilu:", text=default_name)
+        if not ok or not name.strip():
+            return
+        name = name.strip()
+
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "voice"
+        voice_dir = Path(self.xtts_home.text() or default_xtts_home()) / "voices"
+        voice_dir.mkdir(parents=True, exist_ok=True)
+        dst = voice_dir / f"{safe}.wav"
+        shutil.copy2(path, dst)
+
+        self.profile_store.upsert(XttsVoiceProfile(name=name, reference_wav=str(dst)))
+        self._saved_xtts_profile = name
+        self._refresh_profiles()
+        self.xtts_profile.setCurrentText(name)
+        self._log(f"XTTS profil '{name}' uložen: {dst}")
+
+    def _remove_xtts_profile(self) -> None:
+        name = self.xtts_profile.currentText()
+        if not name:
+            return
+        if QMessageBox.question(
+            self,
+            APP_NAME,
+            f"Odebrat XTTS profil '{name}'? Referenční WAV v datové složce ponechám.",
+        ) != QMessageBox.Yes:
+            return
+        self.profile_store.remove(name)
+        self._refresh_profiles()
+
+    def _refresh_xtts_status(self) -> None:
+        p = self._params()
+        status = XttsManager(p["xtts_home"]).status()
+        mapping = {
+            "not_installed": "nenainstalován",
+            "environment_ready": "prostředí připraveno / model chybí",
+            "ready": "připraven",
+        }
+        self.xtts_status.setText(
+            f"{mapping.get(status.state, status.state)} — {status.message}\n{status.home}"
+        )
+
+    def _install_xtts(self) -> None:
+        if not self.xtts_accept_cpml.isChecked():
+            QMessageBox.warning(
+                self,
+                APP_NAME,
+                "Před stažením XTTS-v2 potvrďte souhlas s Coqui Public Model License. "
+                "Model a jeho výstupy jsou podle CPML určeny pouze pro nekomerční použití.",
+            )
+            return
+        self.xtts_status.setText("načítání / instalace…")
+        self._start_utility("xtts_install")
+
+    def _test_xtts(self) -> None:
+        if not self.xtts_profile.currentText():
+            QMessageBox.warning(self, APP_NAME, "Nejdřív vytvořte nebo vyberte XTTS hlasový profil.")
+            return
+        self._start_utility("xtts_test")
 
     def _table_to_segments(self) -> list[dict]:
         result: list[dict] = []
@@ -312,79 +677,211 @@ class MainWindow(QMainWindow):
             item = dict(base)
             item["czech_text"] = self.table.item(row, 4).text().strip() if self.table.item(row, 4) else ""
             item["delivery"] = self.table.item(row, 5).text().strip() if self.table.item(row, 5) else ""
+            combo = self.table.cellWidget(row, 6)
+            if isinstance(combo, QComboBox):
+                item["voice_profile"] = combo.currentData() or ""
             result.append(item)
         return result
 
+    def _status_for_segment(self, s: dict) -> str:
+        if s.get("generation_error"):
+            return "CHYBA: " + str(s["generation_error"])[:160]
+        if s.get("fallback_used"):
+            return "Fallback: " + str(s.get("tts_model_used") or "")
+        if s.get("cache_hit"):
+            return "Cache HIT"
+        if s.get("audio_duration"):
+            return f"OK • {s.get('tts_model_used', '')} • {float(s.get('audio_duration', 0)):.2f} s"
+        return ""
+
     def _fill_table(self, segments: list[dict]) -> None:
         self.segments = segments
+        profiles = sorted(self.profile_store.load())
         self.table.setRowCount(len(segments))
-        for r, s in enumerate(segments):
-            vals = [s["id"], seconds_to_ts(s["start"]), seconds_to_ts(s["end"]), f"{s['end'] - s['start']:.2f}", s.get("czech_text", ""), s.get("delivery", "")]
-            for c, value in enumerate(vals):
+        for row, s in enumerate(segments):
+            vals = [
+                s["id"],
+                seconds_to_ts(s["start"]),
+                seconds_to_ts(s["end"]),
+                f"{s['end'] - s['start']:.2f}",
+                s.get("czech_text", ""),
+                s.get("delivery", ""),
+            ]
+            for col, value in enumerate(vals):
                 item = QTableWidgetItem(str(value))
-                if c < 4 or (c == 4 and s.get("locked_text", False)):
+                if col < 4 or (col == 4 and s.get("locked_text", False)):
                     item.setFlags(item.flags() & ~item.flags().ItemIsEditable)
-                    if c == 4 and s.get("locked_text", False):
+                    if col == 4 and s.get("locked_text", False):
                         item.setToolTip("Text je převzat přesně z českého SRT a je uzamčen.")
-                self.table.setItem(r, c, item)
+                self.table.setItem(row, col, item)
+
+            combo = QComboBox()
+            combo.addItem("(výchozí)", "")
+            for profile in profiles:
+                combo.addItem(profile, profile)
+            selected = s.get("voice_profile", "")
+            idx = combo.findData(selected)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.table.setCellWidget(row, 6, combo)
+
+            status_item = QTableWidgetItem(self._status_for_segment(s))
+            status_item.setFlags(status_item.flags() & ~status_item.flags().ItemIsEditable)
+            self.table.setItem(row, 7, status_item)
 
     def _render_clicked(self) -> None:
         if not self.segments:
-            QMessageBox.information(self, APP_NAME, "Nejdřív připravte dabingový scénář, nebo použijte „Spustit vše automaticky“.")
+            QMessageBox.information(
+                self,
+                APP_NAME,
+                "Nejdřív připravte dabingový scénář, nebo použijte „Spustit vše automaticky“.",
+            )
             return
         self._start("render")
 
-    def _start(self, mode: str) -> None:
-        if self.thread and self.thread.isRunning(): return
-        if not self._validate(render=(mode != "prepare")): return
-        self._save_settings()
-        if mode == "render" and not self.voice_instruction.toPlainText().strip():
-            QMessageBox.warning(self, APP_NAME, "Chybí instrukce pro hlas. Nejdřív připravte scénář."); return
+    def _regenerate_selected(self) -> None:
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self.segments):
+            QMessageBox.information(self, APP_NAME, "Vyberte v tabulce jednu repliku.")
+            return
+        seg_id = self.segments[row]["id"]
+        self._log(f"Vynucuji regenerování segmentu {seg_id}; ostatní repliky použijí cache.")
+        self._start("regenerate", force_segment_ids={seg_id})
 
-        self.progress.setValue(0); self._set_busy(True)
+    def _start_utility(self, mode: str) -> None:
+        if self.thread and self.thread.isRunning():
+            return
+        self._save_settings()
+        self.progress.setValue(0)
+        self._set_busy(True)
         self.tabs.setCurrentIndex(2)
         self.thread = QThread(self)
-        segs = self._table_to_segments() if mode == "render" else None
-        self.worker = Worker(mode, self._params(), segs, self.voice_instruction.toPlainText().strip())
+        self.worker = Worker(mode, self._params())
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
-        self.worker.log.connect(self._log); self.worker.progress.connect(self.progress.setValue)
-        self.worker.prepared.connect(self._on_prepared); self.worker.finished.connect(self._on_finished)
-        self.worker.failed.connect(self._on_failed); self.worker.done.connect(self._thread_done)
-        self.worker.done.connect(self.thread.quit); self.thread.finished.connect(self.thread.deleteLater)
+        self._connect_worker()
         self.thread.start()
+
+    def _start(self, mode: str, force_segment_ids: set[str] | None = None) -> None:
+        if self.thread and self.thread.isRunning():
+            return
+        if not self._validate(mode):
+            return
+        self._save_settings()
+        if mode in {"render", "regenerate"} and not self.voice_instruction.toPlainText().strip():
+            QMessageBox.warning(self, APP_NAME, "Chybí instrukce pro hlas. Nejdřív připravte scénář.")
+            return
+
+        self.progress.setValue(0)
+        self._set_busy(True)
+        self.tabs.setCurrentIndex(2)
+        self.thread = QThread(self)
+        segs = self._table_to_segments() if mode in {"render", "regenerate"} else None
+        worker_mode = "render" if mode == "regenerate" else mode
+        self.worker = Worker(
+            worker_mode,
+            self._params(),
+            segs,
+            self.voice_instruction.toPlainText().strip(),
+            force_segment_ids=force_segment_ids,
+        )
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self._connect_worker()
+        self.thread.start()
+
+    def _connect_worker(self) -> None:
+        assert self.worker is not None and self.thread is not None
+        self.worker.log.connect(self._log)
+        self.worker.progress.connect(self.progress.setValue)
+        self.worker.prepared.connect(self._on_prepared)
+        self.worker.segments_updated.connect(self._on_segments_updated)
+        self.worker.finished.connect(self._on_finished)
+        self.worker.failed.connect(self._on_failed)
+        self.worker.cancelled.connect(self._on_cancelled)
+        self.worker.done.connect(self._thread_done)
+        self.worker.done.connect(self.thread.quit)
+        self.thread.finished.connect(self.thread.deleteLater)
+
+    def _cancel(self) -> None:
+        if self.worker is not None:
+            self.worker.cancel()
 
     @Slot(object, str)
     def _on_prepared(self, segments: object, instruction: str) -> None:
-        self._fill_table(list(segments)); self.voice_instruction.setPlainText(instruction)
+        self._fill_table(list(segments))
+        self.voice_instruction.setPlainText(instruction)
         self._log(f"Scénář připraven: {len(self.segments)} segmentů.")
+
+    @Slot(object)
+    def _on_segments_updated(self, segments: object) -> None:
+        self._fill_table(list(segments))
 
     @Slot(object)
     def _on_finished(self, result: object) -> None:
         files = dict(result)
+        utility = files.get("utility")
+        if utility in {"xtts_status", "xtts_install"}:
+            self.xtts_status.setText(f"{files.get('state', '')} — {files.get('message', '')}")
+            self._log(f"XTTS: {files.get('message', '')}")
+            return
+        if utility == "xtts_test":
+            text = (
+                f"XTTS test hotov: {files.get('test_wav')} | zařízení {files.get('device')} | "
+                f"{float(files.get('generation_seconds') or 0):.2f} s"
+            )
+            self._log(text)
+            QMessageBox.information(self, APP_NAME, text)
+            return
+
         text = "\n".join(f"{k}: {v}" for k, v in files.items())
         self._log("Výstupy:\n" + text)
         QMessageBox.information(self, APP_NAME, "Dabing je hotový.\n\n" + text)
 
     @Slot(str)
     def _on_failed(self, detail: str) -> None:
+        self.xtts_status.setText("chyba — podrobnosti v logu")
         self._log(detail)
-        QMessageBox.critical(self, APP_NAME, "Zpracování se nepodařilo. Podrobnosti jsou v záložce Průběh.\n\n" + detail[-1800:])
+        QMessageBox.critical(
+            self,
+            APP_NAME,
+            "Zpracování se nepodařilo. Podrobnosti jsou v záložce Průběh.\n\n" + detail[-1800:],
+        )
+
+    @Slot(str)
+    def _on_cancelled(self, detail: str) -> None:
+        self._log(detail)
+        QMessageBox.information(
+            self,
+            APP_NAME,
+            "Dávka byla přerušena. Již vygenerované dialogy zůstaly v cache.",
+        )
 
     @Slot()
     def _thread_done(self) -> None:
-        self._set_busy(False); self.worker = None; self.thread = None
+        self._set_busy(False)
+        self.worker = None
+        self.thread = None
+        self._refresh_xtts_status()
 
     def _set_busy(self, busy: bool) -> None:
-        for w in (self.prepare_btn, self.render_btn, self.full_btn): w.setEnabled(not busy)
+        for w in (
+            self.prepare_btn, self.render_btn, self.full_btn, self.regen_btn,
+            self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
+        ):
+            w.setEnabled(not busy)
+        self.cancel_btn.setEnabled(busy)
         self.status.setText("Pracuji…" if busy else "Připraveno.")
 
     @Slot(str)
     def _log(self, text: str) -> None:
-        self.log_box.appendPlainText(text); self.status.setText(text.splitlines()[0][:160])
+        self.log_box.appendPlainText(text)
+        first = text.splitlines()[0] if text.splitlines() else text
+        self.status.setText(first[:180])
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self.thread and self.thread.isRunning():
-            QMessageBox.warning(self, APP_NAME, "Probíhá zpracování. Nejdřív jej nechte dokončit.")
-            event.ignore(); return
-        self._save_settings(); super().closeEvent(event)
+            QMessageBox.warning(self, APP_NAME, "Probíhá zpracování. Nejprve jej přerušte nebo nechte dokončit.")
+            event.ignore()
+            return
+        self._save_settings()
+        super().closeEvent(event)
