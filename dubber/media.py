@@ -391,13 +391,16 @@ def transfer_source_pause_rhythm(
     source_wav = tmp / "source.wav"
     try:
         extract_audio_window(source, start, end, source_wav)
+        # Only phrase-level pauses are eligible. Short low-energy gaps inside
+        # words or normal Czech articulation must never be expanded, otherwise
+        # the sentence starts to sound as if it is stuttering.
         source_pauses = [
-            (a, b) for a, b in detect_pause_regions(source_wav, min_pause=0.060)
-            if a > 0.03 and b < target - 0.03
+            (a, b) for a, b in detect_pause_regions(source_wav, min_pause=0.180)
+            if a > 0.08 and b < target - 0.08
         ]
         dub_pauses = [
-            (a, b) for a, b in detect_pause_regions(dub_wav, min_pause=0.025)
-            if a > 0.015 and b < before - 0.015
+            (a, b) for a, b in detect_pause_regions(dub_wav, min_pause=0.140)
+            if a > 0.06 and b < before - 0.06
         ]
         source_pause_total = sum(b - a for a, b in source_pauses)
         current_pause_total = sum(b - a for a, b in dub_pauses)
@@ -414,7 +417,14 @@ def transfer_source_pause_rhythm(
         rate, samples = _read_pcm16_mono(dub_wav)
         speech_total = max(0.0, before - current_pause_total)
         # Reproduce the source pause budget, but never exceed the SRT window.
-        desired_pause_total = min(source_pause_total, max(current_pause_total, target - speech_total))
+        # Never try to fill the whole SRT window with internal silence. Transfer
+        # only part of the source pause budget; any remaining shortfall stays as
+        # trailing silence after the Czech sentence.
+        max_extra_total = min(0.90, max(0.0, target - before) * 0.45)
+        desired_pause_total = min(
+            source_pause_total,
+            current_pause_total + max_extra_total,
+        )
         desired_pause_total = max(current_pause_total, desired_pause_total)
 
         # Map source pause importance onto Czech pause positions by normalized
@@ -430,11 +440,13 @@ def transfer_source_pause_rhythm(
 
         desired = [desired_pause_total * w / weight_sum for w in weights]
         # Avoid one pathological multi-second hole swallowing all extra time.
-        desired = [min(1.60, max(b - a, d)) for (a, b), d in zip(dub_pauses, desired)]
+        # A single internal gap may grow only modestly. This preserves phrase
+        # rhythm without creating multi-second holes between ordinary words.
+        desired = [min((b - a) + 0.30, max(b - a, d)) for (a, b), d in zip(dub_pauses, desired)]
         desired_sum = sum(desired)
         if desired_sum < desired_pause_total:
             remaining = desired_pause_total - desired_sum
-            room = [max(0.0, 1.60 - d) for d in desired]
+            room = [max(0.0, (b - a) + 0.30 - d) for (a, b), d in zip(dub_pauses, desired)]
             room_sum = sum(room)
             if room_sum > 0:
                 desired = [d + remaining * r / room_sum for d, r in zip(desired, room)]
