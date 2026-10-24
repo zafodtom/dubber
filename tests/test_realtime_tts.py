@@ -80,10 +80,24 @@ def test_realtime_refusal_uses_legacy_fallback(tmp_path, monkeypatch) -> None:
             )
 
     class Fallback:
+        provider_id = "openai"
+        model_id = "gpt-4o-mini-tts-2025-12-15"
+        device = "cloud"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
         def synthesize(self, text, output_wav, **kwargs):
             calls["fallback"] += 1
             _write_silent_wav(output_wav)
-            return SpeechTake()
+            return SpeechTake(
+                provider_id=self.provider_id,
+                model_id=self.model_id,
+                device=self.device,
+            )
 
     pipe = DubberPipeline(
         api_key="sk-test",
@@ -134,7 +148,7 @@ def test_realtime_refusal_uses_legacy_fallback(tmp_path, monkeypatch) -> None:
 
     assert calls == {"primary": 1, "fallback": 1}
     assert seg.fallback_used is True
-    assert seg.fallback_reason == "realtime_refusal"
+    assert seg.fallback_reason == "content_refusal"
     assert seg.tts_model_used == "gpt-4o-mini-tts-2025-12-15"
 
 
