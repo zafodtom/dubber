@@ -20,6 +20,7 @@ from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
 XTTS_MODEL_NAME = "tts_models/multilingual/multi-dataset/xtts_v2"
 XTTS_MODEL_VERSION = "2.0.3"
 COQUI_TTS_VERSION = "0.28.0"
+XTTS_INFERENCE_REV = 2
 MODEL_DOWNLOAD_GB = 2.1
 
 LogFn = Callable[[str], None]
@@ -419,7 +420,10 @@ class XttsManager:
 
 class XttsSession:
     provider_id = "xtts"
-    model_id = f"xtts-v2-{XTTS_MODEL_VERSION}+coqui-tts-{COQUI_TTS_VERSION}"
+    model_id = (
+        f"xtts-v2-{XTTS_MODEL_VERSION}+coqui-tts-{COQUI_TTS_VERSION}"
+        f"+dubber-inference-r{XTTS_INFERENCE_REV}"
+    )
 
     def __init__(
         self,
@@ -457,6 +461,8 @@ class XttsSession:
         env["TTS_HOME"] = str(self.home / "tts")
         env["HF_HOME"] = str(self.home / "huggingface")
         env["COQUI_TOS_AGREED"] = "1"
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
         env["HF_HUB_OFFLINE"] = "1"
         env["TRANSFORMERS_OFFLINE"] = "1"
 
@@ -621,6 +627,9 @@ class XttsSession:
             timeout=600,
         )
         if result.get("type") == "error":
+            trace = str(result.get("traceback") or "").strip()
+            if trace:
+                self.log("XTTS traceback:\n" + trace)
             raise TTSProviderError(
                 str(result.get("message") or "XTTS generování selhalo."),
                 kind="runtime",
