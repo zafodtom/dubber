@@ -85,10 +85,11 @@ Pro každý segment:
 1. vznikne přirozený XTTS take,
 2. pokud je replika příliš dlouhá, může vzniknout ještě jeden mírně rychlejší take,
 3. pokud je replika kratší, Dubber analyzuje originální audio ve stejném SRT okně a detekuje jeho nízkoenergetické pauzy,
-4. v českém WAV se najdou přirozené mezery mezi frázemi/slovy a **prodlužují se pouze tyto pauzy** podle rytmu originálu,
-5. vyslovené části české řeči se při tomto kroku časově nenatahují,
-6. pokud je český text i po přenesení pauz lexikálně kratší, zbytek okna zůstane tichý a segment dostane varování,
-7. příliš dlouhý výsledný take lze nakonec jemně zrychlit přes FFmpeg `atempo`.
+4. v českém WAV se hledají pouze **frázové pauzy delší přibližně než 140 ms**; krátké mezislovní/mikro-pauzy se nikdy neroztahují,
+5. každá frázová pauza se smí prodloužit nejvýše asi o 300 ms a celkově se do věty vloží jen omezená část chybějícího času,
+6. vyslovené části české řeči se při tomto kroku časově nenatahují,
+7. pokud je český text i po přenesení frázových pauz lexikálně kratší, zbytek okna zůstane tichý **na konci repliky**, ne uvnitř věty, a segment dostane varování,
+8. příliš dlouhý výsledný take lze nakonec jemně zrychlit přes FFmpeg `atempo`.
 
 XTTS dostává deterministický seed podle textu a hlasového profilu, takže opakovaná generace je stabilnější a srovnání jednotlivých rychlostí není rušeno náhodně jiným samplingem.
 
