@@ -42,11 +42,26 @@ def _resolve_device(requested: str, torch) -> str:
     requested = (requested or "auto").lower()
     if requested == "cpu":
         return "cpu"
+
+    cuda_ok = bool(torch.cuda.is_available())
+    total_gb = 0.0
+    if cuda_ok:
+        try:
+            total_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+        except Exception:
+            total_gb = 0.0
+
     if requested == "cuda":
-        if not torch.cuda.is_available():
+        if not cuda_ok:
             raise RuntimeError("CUDA bylo vyžádáno, ale aktuální PyTorch žádné podporované CUDA zařízení nevidí.")
+        if total_gb and total_gb < 6.0:
+            raise RuntimeError(
+                f"CUDA GPU má jen {total_gb:.1f} GB VRAM. Pro stabilní XTTS-v2 vyžaduje Dubber alespoň 6 GB; použijte CPU."
+            )
         return "cuda"
-    return "cuda" if torch.cuda.is_available() else "cpu"
+
+    # Auto is intentionally conservative: old/low-VRAM cards stay on CPU.
+    return "cuda" if cuda_ok and total_gb >= 6.0 else "cpu"
 
 
 def _package_version() -> str:
