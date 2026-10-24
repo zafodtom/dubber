@@ -1,4 +1,7 @@
-from dubber.openai_service import RealtimeSpeechSession, looks_like_refusal, spoken_text_matches
+import wave
+
+from dubber.models import DubbingSegment
+from dubber.openai_service import RealtimeSpeechSession, SpeechTake, looks_like_refusal, spoken_text_matches
 from dubber.pipeline import DubberPipeline
 
 
@@ -45,3 +48,90 @@ def test_refusal_detection_does_not_override_exact_script_match() -> None:
 def test_refusal_detection_catches_realtime_rejection() -> None:
     assert looks_like_refusal("Omlouvám se, ale tohle nemůžu namluvit.")
     assert looks_like_refusal("I'm sorry, but I can't help with that request.")
+
+
+
+def _write_silent_wav(path, seconds: float = 0.8) -> None:
+    rate = 24000
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * int(rate * seconds))
+
+
+def test_realtime_refusal_uses_legacy_fallback(tmp_path, monkeypatch) -> None:
+    calls = {"primary": 0, "fallback": 0}
+
+    class Primary:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def synthesize(self, text, output_wav, **kwargs):
+            calls["primary"] += 1
+            _write_silent_wav(output_wav)
+            return SpeechTake(
+                transcript="Omlouvám se, ale tohle nemůžu namluvit.",
+                text_match=False,
+                refusal=True,
+            )
+
+    class Fallback:
+        def synthesize(self, text, output_wav, **kwargs):
+            calls["fallback"] += 1
+            _write_silent_wav(output_wav)
+            return SpeechTake()
+
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        tts_model="gpt-realtime-2.1-mini",
+        voice="marin",
+        fallback_on_mismatch=True,
+        fallback_tts_model="gpt-4o-mini-tts-2025-12-15",
+    )
+    monkeypatch.setattr(pipe.ai, "speech_session", lambda **kwargs: Primary())
+    monkeypatch.setattr(pipe.ai, "legacy_speech_session", lambda **kwargs: Fallback())
+
+    # Keep the test local: media assembly itself is covered by test_media.py.
+    import dubber.pipeline as pipeline_module
+    monkeypatch.setattr(
+        pipeline_module,
+        "trim_edge_silence",
+        lambda src, dst: dst.write_bytes(src.read_bytes()),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
+        "build_dub_track",
+        lambda segments, output: _write_silent_wav(output),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
+        "mux_video_dual_audio",
+        lambda video, dub, output, log=None: output.write_bytes(b"mp4"),
+    )
+
+    seg = DubbingSegment(
+        id="000",
+        start=0.0,
+        end=1.0,
+        source_text="source",
+        czech_text="Přesný český text.",
+        locked_text=True,
+    )
+
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[seg],
+        voice_instruction="Natural Czech voice.",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+    )
+
+    assert calls == {"primary": 1, "fallback": 1}
+    assert seg.fallback_used is True
+    assert seg.fallback_reason == "realtime_refusal"
+    assert seg.tts_model_used == "gpt-4o-mini-tts-2025-12-15"
