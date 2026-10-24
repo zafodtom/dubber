@@ -139,6 +139,7 @@ class Worker(QObject):
                 xtts_default_profile=p["xtts_profile"],
                 xtts_speed=p["xtts_speed"],
                 xtts_compact_pauses=p["xtts_compact_pauses"],
+                match_srt_duration=p["match_srt_duration"],
                 max_tempo_factor=p["max_tempo_factor"],
                 cache_enabled=p["cache_enabled"],
                 force_segment_ids=self.force_segment_ids,
@@ -254,10 +255,17 @@ class MainWindow(QMainWindow):
         self.tr_cz = FileRow("file", "Transcript (*.docx *.txt);;Všechny soubory (*)", optional=True)
         self.output = FileRow("dir", "", optional=False)
         form.addRow("Video *", self.video)
-        form.addRow("Anglické SRT *", self.en_srt)
-        form.addRow("České SRT (volitelné)", self.cz_srt)
+        form.addRow("České SRT (preferované)", self.cz_srt)
+        form.addRow("Anglické SRT (pokud chybí CZ)", self.en_srt)
         form.addRow("EN transcript (volitelný)", self.tr_en)
         form.addRow("CZ transcript (volitelný)", self.tr_cz)
+        subtitle_info = QLabel(
+            "Stačí jedno SRT: pokud je zadané CZ, použije se jeho přesný text i timing a EN není potřeba. "
+            "Pokud CZ chybí, použije se EN SRT a Dubber vytvoří český překlad. "
+            "Když jsou zadané oba soubory, CZ má přednost a EN slouží jen jako kontext."
+        )
+        subtitle_info.setWordWrap(True)
+        form.addRow("Logika titulků", subtitle_info)
         form.addRow("Výstupní složka *", self.output)
 
         self.api_key = QLineEdit()
@@ -297,6 +305,9 @@ class MainWindow(QMainWindow):
         self.timing_mode.addItem("Pouze model – bez FFmpeg zrychlení", "model_only")
         self.timing_mode.addItem("Přesné – těsnější finální dorovnání", "precise")
 
+        self.match_srt_duration = QCheckBox("Cílit délku skutečné řeči na délku SRT")
+        self.match_srt_duration.setChecked(True)
+
         self.max_tempo_factor = QDoubleSpinBox()
         self.max_tempo_factor.setRange(1.05, 4.00)
         self.max_tempo_factor.setSingleStep(0.05)
@@ -315,6 +326,7 @@ class MainWindow(QMainWindow):
         form.addRow("OpenAI hlasový model", self.tts_model)
         form.addRow("OpenAI hlas", self.voice)
         form.addRow("Časování TTS", self.timing_mode)
+        form.addRow("Synchronizace SRT", self.match_srt_duration)
         form.addRow("Varování nad atempo", self.max_tempo_factor)
         form.addRow("Kontrola textu", self.verify_tts_text)
         form.addRow("Cache", self.cache_enabled)
@@ -492,6 +504,7 @@ class MainWindow(QMainWindow):
         timing_i = self.timing_mode.findData(data.get("timing_mode", "adaptive"))
         self.timing_mode.setCurrentIndex(timing_i if timing_i >= 0 else 0)
         self.verify_tts_text.setChecked(bool(data.get("verify_tts_text", True)))
+        self.match_srt_duration.setChecked(bool(data.get("match_srt_duration", True)))
         self.max_tempo_factor.setValue(float(data.get("max_tempo_factor", 1.50)))
         self.cache_enabled.setChecked(bool(data.get("cache_enabled", True)))
 
@@ -534,6 +547,7 @@ class MainWindow(QMainWindow):
             "voice": self.voice.currentText(),
             "timing_mode": self.timing_mode.currentData() or "adaptive",
             "verify_tts_text": self.verify_tts_text.isChecked(),
+            "match_srt_duration": self.match_srt_duration.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "fallback_on_mismatch": self.fallback_on_mismatch.isChecked(),
@@ -575,6 +589,7 @@ class MainWindow(QMainWindow):
             "voice": self.voice.currentText(),
             "timing_mode": self.timing_mode.currentData() or "adaptive",
             "verify_tts_text": self.verify_tts_text.isChecked(),
+            "match_srt_duration": self.match_srt_duration.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "fallback_on_mismatch": self.fallback_on_mismatch.isChecked(),
@@ -594,7 +609,9 @@ class MainWindow(QMainWindow):
         p = self._params()
         required: list[tuple[str, str]] = []
         if mode in {"prepare", "full"}:
-            required += [("OpenAI API key", p["api_key"]), ("Anglické SRT", p["en_srt"])]
+            required.append(("OpenAI API key", p["api_key"]))
+            if not p["cz_srt"] and not p["en_srt"]:
+                required.append(("CZ nebo EN SRT", ""))
         elif mode in {"render", "regenerate"}:
             required += [("Video", p["video"]), ("Výstupní složka", p["output_dir"])]
             if p["tts_provider"] == "openai" and not p["api_key"]:
@@ -612,7 +629,11 @@ class MainWindow(QMainWindow):
 
         missing = [name for name, value in required if not value]
         bad_files: list[str] = []
-        for name, value in [("Video", p["video"]), ("Anglické SRT", p["en_srt"])]:
+        for name, value in [
+            ("Video", p["video"]),
+            ("Anglické SRT", p["en_srt"]),
+            ("České SRT", p["cz_srt"]),
+        ]:
             if value and not Path(value).exists():
                 bad_files.append(name)
 
