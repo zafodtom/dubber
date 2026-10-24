@@ -241,6 +241,66 @@ class XttsManager:
             kind="configuration",
         )
 
+    @staticmethod
+    def _detect_nvidia_vram_gb() -> float:
+        nvidia_smi = shutil.which("nvidia-smi")
+        if not nvidia_smi:
+            return 0.0
+        try:
+            probe = subprocess.run(
+                [
+                    nvidia_smi,
+                    "--query-gpu=memory.total",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            if probe.returncode != 0:
+                return 0.0
+            values = []
+            for line in probe.stdout.splitlines():
+                try:
+                    values.append(float(line.strip()) / 1024.0)
+                except ValueError:
+                    continue
+            return max(values, default=0.0)
+        except Exception:
+            return 0.0
+
+    def _select_install_backend(self, requested: str) -> str:
+        requested = (requested or "auto").lower()
+        if requested == "cpu":
+            return "cpu"
+
+        vram = self._detect_nvidia_vram_gb()
+        if requested == "cuda":
+            if vram <= 0:
+                raise TTSProviderError(
+                    "CUDA bylo vyžádáno, ale Dubber přes nvidia-smi nenašel použitelné NVIDIA GPU.",
+                    kind="configuration",
+                )
+            if vram < 6.0:
+                raise TTSProviderError(
+                    f"CUDA GPU má pouze {vram:.1f} GB VRAM. Pro stabilní XTTS-v2 vyžaduje "
+                    "Dubber alespoň 6 GB; zvolte CPU nebo Auto.",
+                    kind="configuration",
+                )
+            return "cuda"
+
+        if vram >= 6.0:
+            self.log(f"XTTS Auto: detekováno NVIDIA GPU s {vram:.1f} GB VRAM; zkusím CUDA 12.6.")
+            return "cuda"
+
+        if vram > 0:
+            self.log(f"XTTS Auto: NVIDIA GPU má jen {vram:.1f} GB VRAM; volím CPU.")
+        else:
+            self.log("XTTS Auto: vhodné NVIDIA GPU nebylo ověřeno; volím CPU.")
+        return "cpu"
+
     def _run_stream(self, cmd: list[str], *, env: dict[str, str] | None = None) -> None:
         self.log("$ " + " ".join(f'"{x}"' if " " in x else x for x in cmd))
         proc = subprocess.Popen(
@@ -284,8 +344,9 @@ class XttsManager:
         self.log("XTTS: aktualizuji pip…")
         self._run_stream([str(self.python), "-m", "pip", "install", "--upgrade", "pip"])
 
-        if device == "cuda":
-            self.log("XTTS: instaluji PyTorch 2.8 / CUDA 12.6 (legacy GPU kompatibilita)…")
+        backend = self._select_install_backend(device)
+        if backend == "cuda":
+            self.log("XTTS: instaluji PyTorch 2.8 / CUDA 12.6…")
             torch_index = "https://download.pytorch.org/whl/cu126"
         else:
             self.log("XTTS: instaluji CPU PyTorch 2.8 (doporučený stabilní režim)…")
@@ -312,7 +373,7 @@ class XttsManager:
             str(worker_script_path()),
             "--mode", "download",
             "--home", str(self.home),
-            "--device", "cpu" if device == "auto" else device,
+            "--device", backend,
         ], env=env)
 
         status = self.status()
