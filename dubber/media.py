@@ -539,7 +539,7 @@ def match_dub_loudness_to_original(
     output_wav: str | Path,
     *,
     offset_lu: float = 0.0,
-    max_adjust_db: float = 18.0,
+    max_adjust_db: float = 6.0,
     log: LogFn | None = None,
 ) -> dict[str, float]:
     """Match Czech dialogue loudness to the original in the same SRT windows."""
@@ -548,17 +548,23 @@ def match_dub_loudness_to_original(
     tmp.mkdir(parents=True, exist_ok=True)
     original_windows = tmp / "original.wav"
     dub_windows = tmp / "dub.wav"
+    original_active = tmp / "original_active.wav"
+    dub_active = tmp / "dub_active.wav"
     try:
         extract_speech_windows(video, segments, original_windows, source_is_video=True)
         extract_speech_windows(dub_wav, segments, dub_windows)
-        original_lufs = measure_integrated_lufs(original_windows)
-        dub_lufs = measure_integrated_lufs(dub_windows)
+        _compact_active_audio(original_windows, original_active)
+        _compact_active_audio(dub_windows, dub_active)
+        original_lufs = measure_integrated_lufs(original_active)
+        dub_lufs = measure_integrated_lufs(dub_active)
         target_lufs = original_lufs + float(offset_lu)
-        gain_db = max(-max_adjust_db, min(max_adjust_db, target_lufs - dub_lufs))
+        requested_gain = target_lufs - dub_lufs
+        gain_db = max(-max_adjust_db, min(max_adjust_db, requested_gain))
 
         log(
-            f"LUFS: originální řeč {original_lufs:.1f} LUFS | česká řeč {dub_lufs:.1f} LUFS | "
-            f"korekce {gain_db:+.1f} dB"
+            f"LUFS aktivní řeči: originál {original_lufs:.1f} | CZ {dub_lufs:.1f} | "
+            f"požadavek {requested_gain:+.1f} dB | použitá korekce {gain_db:+.1f} dB "
+            f"(limit ±{max_adjust_db:.1f} dB)"
         )
         _run([
             "-i", str(dub_wav),
@@ -579,31 +585,42 @@ def match_dub_loudness_to_original(
 def build_mixed_track(
     video: str | Path,
     dub_wav: str | Path,
+    segments: list[DubbingSegment],
     output_wav: str | Path,
     *,
+    original_duck_db: float = -20.0,
+    dub_gain_db: float = 3.0,
     log: LogFn | None = None,
 ) -> None:
-    """Keep original ambience/SFX and duck original dialogue under Czech speech.
+    """Create a deterministic background mix from the SRT speech windows.
 
-    This is not source separation: the original track is smoothly attenuated
-    while Czech speech is active, then restored between Czech phrases.
+    During every source speech window the whole original track is attenuated by
+    original_duck_db. Outside those windows the original is untouched. Czech
+    speech is mixed above it with dub_gain_db. This is intentionally stronger
+    than sidechain-only ducking so the original dialogue cannot compete with CZ.
     """
     log = log or (lambda _: None)
+    active = [s for s in segments if s.end > s.start]
+    if not active:
+        raise MediaError("Pro kombinovaný mix nejsou k dispozici žádná řečová SRT okna.")
+
+    duck_linear = 10.0 ** (float(original_duck_db) / 20.0)
+    dub_linear = 10.0 ** (float(dub_gain_db) / 20.0)
+    expr = "+".join(
+        f"between(t,{max(0.0, s.start):.6f},{max(s.start, s.end):.6f})"
+        for s in active
+    )
     log(
-        "MIX: originální stopu při české řeči silně potlačuji; "
-        "mimo dabing zůstává originál v plné úrovni."
+        f"MIX: v SRT řečových oknech tlumím originál o {abs(original_duck_db):.1f} dB "
+        f"a český hlas přidávám {dub_gain_db:+.1f} dB; mimo okna zůstává originál beze změny."
     )
     _run_live([
         "-i", str(video),
         "-i", str(dub_wav),
         "-filter_complex",
         (
-            "[1:a:0]asplit=2[dubvoice][side];"
-            "[side]volume=8[sidehot];"
-            "[0:a:0][sidehot]sidechaincompress="
-            "threshold=0.0015:ratio=20:attack=5:release=650:knee=1.5:"
-            "detection=rms:link=average:level_sc=12[ducked];"
-            "[dubvoice]volume=1.18[dubmix];"
+            f"[0:a:0]volume={duck_linear:.8f}:enable='{expr}'[ducked];"
+            f"[1:a:0]volume={dub_linear:.8f}[dubmix];"
             "[ducked][dubmix]amix=inputs=2:duration=longest:normalize=0,"
             "alimiter=limit=0.891251[mix]"
         ),
@@ -613,7 +630,6 @@ def build_mixed_track(
         "-c:a", "pcm_s16le",
         str(output_wav),
     ], log=log, label="MIX")
-
 
 def mux_video_mixed(
     video: str | Path,
