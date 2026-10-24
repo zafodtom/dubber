@@ -320,10 +320,10 @@ class MainWindow(QMainWindow):
         self.fallback_on_mismatch = QCheckBox("Automatický fallback při odmítnutí / selhání TTS")
         self.fallback_on_mismatch.setChecked(True)
         self.fallback_provider = QComboBox()
-        self.fallback_provider.addItem("Local XTTS-v2", "xtts")
         self.fallback_provider.addItem("Legacy OpenAI TTS", "legacy_openai")
+        self.fallback_provider.addItem("Local XTTS-v2", "xtts")
         self.fallback_on_api_error = QCheckBox("Fallback i při síťové / quota / runtime chybě OpenAI")
-        self.fallback_on_api_error.setChecked(True)
+        self.fallback_on_api_error.setChecked(False)
         self.fallback_tts_model = QComboBox()
         self.fallback_tts_model.setEditable(True)
         self.fallback_tts_model.addItems(["gpt-4o-mini-tts-2025-12-15"])
@@ -482,9 +482,9 @@ class MainWindow(QMainWindow):
         self.cache_enabled.setChecked(bool(data.get("cache_enabled", True)))
 
         self.fallback_on_mismatch.setChecked(bool(data.get("fallback_on_mismatch", True)))
-        fallback_i = self.fallback_provider.findData(data.get("fallback_provider", "xtts"))
+        fallback_i = self.fallback_provider.findData(data.get("fallback_provider", "legacy_openai"))
         self.fallback_provider.setCurrentIndex(fallback_i if fallback_i >= 0 else 0)
-        self.fallback_on_api_error.setChecked(bool(data.get("fallback_on_api_error", True)))
+        self.fallback_on_api_error.setChecked(bool(data.get("fallback_on_api_error", False)))
         self.fallback_tts_model.setCurrentText(
             data.get("fallback_tts_model", "gpt-4o-mini-tts-2025-12-15")
         )
@@ -518,7 +518,7 @@ class MainWindow(QMainWindow):
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "fallback_on_mismatch": self.fallback_on_mismatch.isChecked(),
-            "fallback_provider": self.fallback_provider.currentData() or "xtts",
+            "fallback_provider": self.fallback_provider.currentData() or "legacy_openai",
             "fallback_on_api_error": self.fallback_on_api_error.isChecked(),
             "fallback_tts_model": self.fallback_tts_model.currentText().strip(),
             "xtts_home": self.xtts_home.text(),
