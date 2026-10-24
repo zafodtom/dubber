@@ -130,11 +130,18 @@ class DubberPipeline:
 
     @staticmethod
     def _timing_correction(duration: float, target: float) -> str:
-        pct = max(1, int(round((duration / target - 1.0) * 100)))
+        if duration > target:
+            pct = max(1, int(round((duration / target - 1.0) * 100)))
+            return (
+                f"The previous take lasted {duration:.2f} seconds but the target is {target:.2f} seconds. "
+                f"Speak the exact same text about {pct}% faster through natural articulation and shorter pauses. "
+                "Do not sound rushed and do not omit or change any word."
+            )
+        pct = max(1, int(round((1.0 - duration / target) * 100)))
         return (
             f"The previous take lasted {duration:.2f} seconds but the target is {target:.2f} seconds. "
-            f"Speak the exact same text about {pct}% faster through natural articulation and shorter pauses. "
-            "Do not sound rushed and do not omit or change any word."
+            f"Speak the exact same text about {pct}% more slowly with natural micro-pauses and phrasing. "
+            "Do not add words or artificial silence."
         )
 
     def _check_cancel(self) -> None:
