@@ -44,6 +44,14 @@ jobs:
           --collect-submodules websocket
           --add-data "dubber/xtts_worker.py;dubber"
           app.py
+      - name: Verify XTTS worker is bundled
+        shell: pwsh
+        run: |
+          $worker = "dist/Dubber/_internal/dubber/xtts_worker.py"
+          if (-not (Test-Path $worker)) {
+            throw "XTTS worker is missing from PyInstaller output: $worker"
+          }
+          Write-Host "XTTS worker bundled: $worker"
       - name: Upload Windows build
         continue-on-error: true
         uses: actions/upload-artifact@v4
