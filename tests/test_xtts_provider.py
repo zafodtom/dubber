@@ -352,12 +352,34 @@ def test_reference_wav_is_normalized_and_too_short_reference_is_rejected(tmp_pat
         assert w.getsampwidth() == 2
 
 
-def test_python_bootstrap_accepts_only_python_312(monkeypatch, tmp_path: Path) -> None:
+def test_python_bootstrap_accepts_supported_python_313(monkeypatch, tmp_path: Path) -> None:
     manager = XttsManager(tmp_path / "xtts")
-    monkeypatch.setattr(manager, "_is_python_312", lambda cmd: "-3.12" in cmd)
+    monkeypatch.setattr("dubber.xtts.sys.frozen", True, raising=False)
     monkeypatch.setattr("dubber.xtts.shutil.which", lambda name: "py.exe" if name == "py" else None)
+    monkeypatch.setattr(
+        manager,
+        "_probe_compatible_python",
+        lambda cmd: (3, 13, 64) if "-3.13" in cmd else None,
+    )
     command = manager._bootstrap_python()
-    assert command == ["py.exe", "-3.12"]
+    assert command == ["py.exe", "-3.13"]
+
+
+def test_python_probe_rejects_unsupported_or_32bit(monkeypatch, tmp_path: Path) -> None:
+    manager = XttsManager(tmp_path / "xtts")
+
+    class Result:
+        returncode = 0
+        stdout = "3.15 64"
+
+    monkeypatch.setattr("dubber.xtts.subprocess.run", lambda *args, **kwargs: Result())
+    assert manager._probe_compatible_python(["python.exe"]) is None
+
+    Result.stdout = "3.13 32"
+    assert manager._probe_compatible_python(["python.exe"]) is None
+
+    Result.stdout = "3.13 64"
+    assert manager._probe_compatible_python(["python.exe"]) == (3, 13, 64)
 
 
 def test_openai_session_network_failure_can_fall_back_to_xtts(tmp_path, monkeypatch) -> None:
