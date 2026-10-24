@@ -4,7 +4,19 @@ import subprocess
 import wave
 from pathlib import Path
 
-from dubber.media import change_tempo, ffmpeg_exe, mux_video_dual_audio, polish_xtts_audio, trim_edge_silence, wav_duration
+from dubber.media import (
+    build_mixed_track,
+    change_tempo,
+    ffmpeg_exe,
+    match_dub_loudness_to_original,
+    measure_integrated_lufs,
+    mux_video_dual_audio,
+    mux_video_mixed,
+    polish_xtts_audio,
+    trim_edge_silence,
+    wav_duration,
+)
+from dubber.models import DubbingSegment
 
 
 def _write_tone(path: Path, seconds: float = 1.0, rate: int = 24000) -> None:
@@ -127,3 +139,74 @@ def test_xtts_pause_polish_shortens_long_gap_but_keeps_second_phrase(tmp_path: P
     # together with the speech after it.
     assert after < before - 0.20
     assert after > 1.20
+
+
+
+def _source_video_with_audio(path: Path, seconds: float = 2.0) -> None:
+    subprocess.run([
+        ffmpeg_exe(), "-hide_banner", "-nostdin", "-y",
+        "-f", "lavfi", "-i", f"color=c=black:s=160x90:d={seconds}",
+        "-f", "lavfi", "-i", f"sine=frequency=220:duration={seconds}",
+        "-shortest",
+        "-c:v", "mpeg4",
+        "-c:a", "aac",
+        str(path),
+    ], check=True, capture_output=True, timeout=30)
+
+
+def test_dialogue_loudness_matching_reduces_overloud_czech_voice(tmp_path: Path) -> None:
+    video = tmp_path / "source.mp4"
+    raw_dub = tmp_path / "raw_dub.wav"
+    matched = tmp_path / "matched.wav"
+    _source_video_with_audio(video, 2.0)
+    _write_tone(raw_dub, 2.0)
+
+    segments = [
+        DubbingSegment(
+            id="000",
+            start=0.20,
+            end=1.80,
+            source_text="source",
+            czech_text="Český text",
+            locked_text=True,
+        )
+    ]
+
+    metrics = match_dub_loudness_to_original(
+        video,
+        raw_dub,
+        segments,
+        matched,
+    )
+
+    assert matched.exists()
+    assert metrics["gain_db"] < -1.0
+    assert metrics["dub_dialogue_lufs_before"] > metrics["original_dialogue_lufs"]
+    assert measure_integrated_lufs(matched) < measure_integrated_lufs(raw_dub)
+
+
+def test_combined_mix_and_video_are_created(tmp_path: Path) -> None:
+    video = tmp_path / "source.mp4"
+    dub = tmp_path / "dub.wav"
+    mixed_wav = tmp_path / "mixed.wav"
+    mixed_video = tmp_path / "mixed.mp4"
+    _source_video_with_audio(video, 2.0)
+    _write_tone(dub, 2.0)
+
+    build_mixed_track(video, dub, mixed_wav)
+    assert mixed_wav.exists()
+    assert wav_duration(mixed_wav) > 1.8
+
+    mux_video_mixed(video, mixed_wav, mixed_video, timeout_seconds=30)
+    assert mixed_video.exists()
+
+    probe = subprocess.run(
+        [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(mixed_video)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    info = (probe.stderr or "") + "\n" + (probe.stdout or "")
+    assert "Český mix" in info
