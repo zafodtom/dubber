@@ -1,25 +1,27 @@
-from dubber.openai_service import classify_openai_exception
+from dubber.tts_provider import GenerationCancelled, TTSProviderError
 
 
-class FakeError(Exception):
-    def __init__(self, message: str, status_code=None, code=""):
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
+def test_local_tts_error_keeps_kind_and_retryability() -> None:
+    exc = TTSProviderError(
+        "XTTS worker se nepodařilo spustit.",
+        kind="configuration",
+        retryable=False,
+    )
+    assert exc.kind == "configuration"
+    assert exc.retryable is False
+    assert "XTTS worker" in str(exc)
 
 
-def test_openai_error_categories() -> None:
-    assert classify_openai_exception(FakeError("bad key", 401)).kind == "configuration"
-    assert classify_openai_exception(
-        FakeError("insufficient quota", 429, "insufficient_quota")
-    ).kind == "credits"
-    assert classify_openai_exception(FakeError("rate limit", 429)).kind == "rate_limit"
+def test_retryable_local_runtime_error() -> None:
+    exc = TTSProviderError(
+        "Dočasná chyba lokálního workeru.",
+        kind="runtime",
+        retryable=True,
+    )
+    assert exc.kind == "runtime"
+    assert exc.retryable is True
 
 
-def test_network_error_is_retryable() -> None:
-    class APIConnectionError(Exception):
-        pass
-
-    classified = classify_openai_exception(APIConnectionError("network connection failed"))
-    assert classified.kind == "network"
-    assert classified.retryable is True
+def test_generation_cancelled_is_distinct_error() -> None:
+    exc = GenerationCancelled()
+    assert isinstance(exc, Exception)
