@@ -6,7 +6,6 @@ import re
 import time
 import unicodedata
 import wave
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -14,15 +13,29 @@ import websocket
 from openai import OpenAI
 
 from .models import DubbingSegment
+from .tts_provider import TTSTake, TTSProviderError
 
 LogFn = Callable[[str], None]
 
 
-@dataclass(slots=True)
-class SpeechTake:
-    transcript: str = ""
-    text_match: bool | None = None
-    refusal: bool = False
+SpeechTake = TTSTake
+
+
+def classify_openai_exception(exc: Exception) -> TTSProviderError:
+    message = str(exc)
+    lower = message.casefold()
+    status = getattr(exc, "status_code", None)
+    code = str(getattr(exc, "code", "") or getattr(getattr(exc, "body", None), "code", "") or "")
+    if status in {401, 403}:
+        return TTSProviderError(message, kind="configuration", retryable=False)
+    if status == 429:
+        if "insufficient_quota" in lower or "quota" in lower or "billing" in lower or "insufficient_quota" in code:
+            return TTSProviderError(message, kind="credits", retryable=False)
+        return TTSProviderError(message, kind="rate_limit", retryable=True)
+    name = type(exc).__name__.casefold()
+    if "connection" in name or "timeout" in name or "network" in lower:
+        return TTSProviderError(message, kind="network", retryable=True)
+    return TTSProviderError(message, kind="runtime", retryable=False)
 
 
 def _spoken_normalized(value: str) -> str:
@@ -55,6 +68,9 @@ def looks_like_refusal(transcript: str) -> bool:
 class RealtimeSpeechSession:
     """Persistent Realtime WebSocket used for all subtitle takes in one render."""
 
+    provider_id = "openai"
+    device = "cloud"
+
     def __init__(
         self,
         api_key: str,
@@ -66,6 +82,7 @@ class RealtimeSpeechSession:
     ) -> None:
         self.api_key = api_key
         self.model = model
+        self.model_id = model
         self.voice = voice
         self.voice_instruction = voice_instruction.strip()
         self.log = log or (lambda _: None)
@@ -167,6 +184,8 @@ class RealtimeSpeechSession:
         correction_instruction: str = "",
         verify_text: bool = True,
         segment_id: str = "",
+        voice_profile: str = "",
+        speed: float = 1.0,
     ) -> SpeechTake:
         """Generate one complete subtitle as PCM24k and save it as WAV."""
         target_seconds = max(0.35, float(target_seconds))
@@ -250,11 +269,21 @@ class RealtimeSpeechSession:
             match = spoken_text_matches(text, transcript)
             refusal = looks_like_refusal(transcript)
 
-        return SpeechTake(transcript=transcript, text_match=match, refusal=refusal)
+        return SpeechTake(
+            transcript=transcript,
+            text_match=match,
+            refusal=refusal,
+            provider_id="openai",
+            model_id=self.model,
+            device="cloud",
+        )
 
 
 class LegacySpeechSession:
     """Compatibility path for the deprecated /v1/audio/speech model."""
+
+    provider_id = "openai"
+    device = "cloud"
 
     def __init__(
         self,
@@ -266,6 +295,7 @@ class LegacySpeechSession:
     ) -> None:
         self.client = client
         self.model = model
+        self.model_id = model
         self.voice = voice
         self.voice_instruction = voice_instruction
         self.log = log or (lambda _: None)
@@ -287,6 +317,8 @@ class LegacySpeechSession:
         correction_instruction: str = "",
         verify_text: bool = True,
         segment_id: str = "",
+        voice_profile: str = "",
+        speed: float = 1.0,
     ) -> SpeechTake:
         out = Path(output_wav)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -300,16 +332,26 @@ class LegacySpeechSession:
         if correction_instruction.strip():
             instructions += " " + correction_instruction.strip()
 
-        with self.client.audio.speech.with_streaming_response.create(
-            model=self.model,
-            voice=self.voice,
-            input=text,
-            instructions=instructions,
-            response_format="wav",
-            speed=1.0,
-        ) as response:
-            response.stream_to_file(out)
-        return SpeechTake(transcript="", text_match=None, refusal=False)
+        try:
+            with self.client.audio.speech.with_streaming_response.create(
+                model=self.model,
+                voice=self.voice,
+                input=text,
+                instructions=instructions,
+                response_format="wav",
+                speed=max(0.25, min(4.0, float(speed))),
+            ) as response:
+                response.stream_to_file(out)
+        except Exception as exc:
+            raise classify_openai_exception(exc) from exc
+        return SpeechTake(
+            transcript="",
+            text_match=None,
+            refusal=False,
+            provider_id="openai",
+            model_id=self.model,
+            device="cloud",
+        )
 
 
 class OpenAIService:
