@@ -230,6 +230,7 @@ class MainWindow(QMainWindow):
         self.thread: QThread | None = None
         self.worker: Worker | None = None
         self.profile_store = XttsProfileStore()
+        self._xtts_error_active = False
         self._build_ui()
         self._load_settings()
         self._refresh_profiles()
@@ -364,6 +365,10 @@ class MainWindow(QMainWindow):
         self.xtts_accept_cpml = QCheckBox(
             "Souhlasím s Coqui Public Model License (XTTS-v2 je pouze pro nekomerční použití)"
         )
+        self.xtts_license_link = QLabel(
+            '<a href="https://coqui.ai/cpml">Otevřít Coqui Public Model License</a>'
+        )
+        self.xtts_license_link.setOpenExternalLinks(True)
         self.xtts_install_btn = QPushButton(f"Instalovat / stáhnout XTTS-v2 (~{MODEL_DOWNLOAD_GB:.1f} GB)")
         self.xtts_install_btn.clicked.connect(self._install_xtts)
         self.xtts_test_btn = QPushButton("Test hlasu")
@@ -383,7 +388,12 @@ class MainWindow(QMainWindow):
         form.addRow("XTTS zařízení", self.xtts_device)
         form.addRow("XTTS hlasový profil", profile_wrap)
         form.addRow("XTTS rychlost", self.xtts_speed)
-        form.addRow("XTTS licence", self.xtts_accept_cpml)
+        license_wrap = QWidget()
+        license_lay = QVBoxLayout(license_wrap)
+        license_lay.setContentsMargins(0, 0, 0, 0)
+        license_lay.addWidget(self.xtts_accept_cpml)
+        license_lay.addWidget(self.xtts_license_link)
+        form.addRow("XTTS licence", license_wrap)
         form.addRow("XTTS správa", xtts_actions)
 
         info = QLabel(
@@ -711,6 +721,7 @@ class MainWindow(QMainWindow):
         self._refresh_profiles()
 
     def _refresh_xtts_status(self) -> None:
+        self._xtts_error_active = False
         p = self._params()
         status = XttsManager(p["xtts_home"]).status()
         mapping = {
@@ -821,6 +832,7 @@ class MainWindow(QMainWindow):
     def _start_utility(self, mode: str) -> None:
         if self.thread and self.thread.isRunning():
             return
+        self._xtts_error_active = False
         self._save_settings()
         if mode == "xtts_install":
             self.progress.setRange(0, 0)
@@ -926,7 +938,9 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _on_failed(self, detail: str) -> None:
-        self.xtts_status.setText("chyba — podrobnosti v logu")
+        if self.worker is not None and self.worker.mode.startswith("xtts_"):
+            self._xtts_error_active = True
+            self.xtts_status.setText("chyba — podrobnosti v logu")
         self._log(detail)
         QMessageBox.critical(
             self,
@@ -949,7 +963,8 @@ class MainWindow(QMainWindow):
         self._set_busy(False)
         self.worker = None
         self.thread = None
-        self._refresh_xtts_status()
+        if not self._xtts_error_active:
+            self._refresh_xtts_status()
 
     def _set_busy(self, busy: bool) -> None:
         for w in (
