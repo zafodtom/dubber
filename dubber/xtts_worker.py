@@ -146,6 +146,7 @@ def _serve(home: Path, requested_device: str) -> int:
             output = Path(str(cmd.get("output") or ""))
             reference = Path(str(cmd.get("reference_wav") or ""))
             profile_key = str(cmd.get("profile_key") or reference)
+            seed = int(cmd.get("seed", 0))
             speed = float(cmd.get("speed", 1.0))
             temperature = float(cmd.get("temperature", 0.85))
             length_penalty = float(cmd.get("length_penalty", 1.0))
@@ -161,6 +162,14 @@ def _serve(home: Path, requested_device: str) -> int:
                 raise ValueError("Chybí výstupní WAV.")
 
             started = time.perf_counter()
+            # Stabilize repeated generations of the same text/profile. This makes
+            # speed comparisons meaningful instead of changing the random sample.
+            with contextlib.redirect_stdout(sys.stderr):
+                import torch
+                torch.manual_seed(seed)
+                if torch.cuda.is_available():
+                    torch.cuda.manual_seed_all(seed)
+
             # Use Coqui's supported Synthesizer -> XTTS.synthesize() path instead
             # of calling the private inference() method directly. This applies
             # the model config's tuned defaults (notably repetition penalty) and
