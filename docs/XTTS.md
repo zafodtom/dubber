@@ -1,0 +1,240 @@
+# Local XTTS-v2 in Dubber
+
+Dubber can use **Coqui XTTS-v2** as a local Czech TTS provider while keeping the existing OpenAI text workflow and video export.
+
+## Architecture
+
+The main Dubber environment does **not** install PyTorch or Coqui TTS.
+
+Local speech runs in a separate environment:
+
+```text
+%LOCALAPPDATA%\Dubber\xtts\
+├── .venv\
+├── tts\
+├── huggingface\
+├── voices\
+└── model_ready.json
+```
+
+This avoids dependency conflicts with PySide6/OpenAI/PyInstaller and keeps the regular Dubber EXE small.
+
+The main process starts a persistent `xtts_worker.py` subprocess for one render batch. The worker:
+
+- loads XTTS-v2 only once,
+- keeps the selected device for the batch,
+- caches speaker conditioning embeddings in memory by voice profile/reference hash,
+- receives exact Czech dialogue text over a local JSON-lines pipe,
+- writes one 24 kHz WAV per dialogue,
+- never changes or sanitizes the supplied dialogue text.
+
+## License
+
+The maintained **coqui-tts** Python code is MPL-2.0.
+
+The **XTTS-v2 model weights and their outputs use the Coqui Public Model License (CPML)**. The CPML allows non-commercial use only.
+
+For that reason:
+
+- Dubber does not bundle XTTS-v2 weights.
+- The GUI requires explicit CPML acknowledgement before the model download.
+- The model is downloaded into the user's local Dubber data directory.
+- Do not use XTTS-v2 or its output commercially unless you have a separate valid license permitting that use.
+
+License: https://coqui.ai/cpml.txt
+
+## Hardware
+
+Primary supported mode for this Dubber integration is **CPU**.
+
+Target machine:
+
+- Intel Xeon E5-2680 v4
+- 32 GB RAM
+- NVIDIA Quadro K2200 4 GB
+
+The Quadro K2200 is an old Maxwell GPU. Dubber therefore treats CPU as the safe default.
+
+`Auto` selects CUDA only when:
+
+1. the installed PyTorch build reports CUDA as available, and
+2. the detected GPU has at least 6 GB VRAM.
+
+Otherwise it uses CPU.
+
+Explicit CUDA installation uses the PyTorch 2.8 CUDA 12.6 wheel because newer CUDA build families have dropped older GPU architectures. CUDA remains an advanced/optional mode and is not expected to be useful on the K2200.
+
+## Installing from the GUI
+
+1. Open **Vstupy a nastavení**.
+2. Set **XTTS data / model** or keep the default.
+3. Select **CPU** or **Auto**.
+4. Check the CPML acknowledgement box.
+5. Click **Instalovat / stáhnout XTTS-v2**.
+
+The managed installer:
+
+1. creates an isolated Python 3.12 venv,
+2. installs the selected PyTorch backend,
+3. installs `coqui-tts==0.28.0`,
+4. downloads XTTS-v2 (roughly 2.1 GB of model files),
+5. loads the model once to verify it,
+6. writes `model_ready.json`.
+
+A local Python 3.12 installation is currently required for the one-time creation of the XTTS environment. Normal Dubber operation does not otherwise depend on system Python.
+
+## Voice profiles
+
+Choose **Přidat WAV…** and select a clean voice reference.
+
+Recommended reference:
+
+- WAV,
+- one speaker,
+- little/no background noise,
+- preferably 6–10 seconds of clear speech.
+
+Dubber copies the selected reference into its XTTS data directory and stores a profile containing:
+
+- profile name,
+- local reference path,
+- SHA-256 reference fingerprint,
+- speed,
+- temperature,
+- top-p,
+- top-k.
+
+The reference fingerprint is part of the TTS cache key.
+
+The scenario table has an **XTTS profil** column. Empty / `(výchozí)` uses the global selected profile. A different profile can be selected per dialogue.
+
+## Provider modes
+
+### OpenAI TTS
+
+Existing behavior remains available.
+
+### Local XTTS-v2
+
+Pipeline:
+
+```text
+approved Czech text
+→ XTTS-v2 (cs)
+→ raw WAV
+→ edge-silence trim
+→ duration measurement
+→ optional native XTTS speed retry
+→ optional small FFmpeg atempo correction
+→ existing Dubber WAV assembly
+→ existing dual-audio MP4 mux
+```
+
+## Fallback
+
+The default migration path is:
+
+```text
+OpenAI TTS
+→ refusal / configured API-generation failure
+→ Local XTTS-v2
+```
+
+Fallback is optional.
+
+Dubber distinguishes provider errors into categories such as:
+
+- `configuration`,
+- `network`,
+- `rate_limit`,
+- `credits`,
+- `runtime`,
+- `cancelled`.
+
+Configuration errors do not automatically fall back. Network/rate/quota/runtime fallback can be enabled or disabled separately.
+
+There is no retry loop between providers: one primary path and at most one configured fallback path are used for a dialogue.
+
+## Persistent TTS cache
+
+Raw provider output is cached below:
+
+```text
+%LOCALAPPDATA%\Dubber\cache\tts
+```
+
+The cache key contains the properties that can change the generated audio, including:
+
+- exact dialogue text,
+- provider,
+- provider/model version,
+- OpenAI voice/instructions/target duration, when relevant,
+- XTTS profile,
+- reference WAV SHA-256,
+- language,
+- generation speed and profile parameters.
+
+Changing one dialogue therefore regenerates only that dialogue. A manually forced regeneration bypasses the cache for the selected segment only.
+
+Post-processing is not stored as the expensive source cache. This allows future timing changes to reuse the provider-generated WAV.
+
+## Cancellation and partial work
+
+**Přerušit** sets a cancellation request.
+
+For XTTS, Dubber can terminate the worker process while waiting for a local generation. Completed raw dialogue WAV files already stored in the persistent cache remain reusable.
+
+The project JSON is updated after each segment. If a segment fails, its diagnostic fields include:
+
+- `generation_error`,
+- `tts_model_used`,
+- `fallback_used`,
+- `fallback_reason`,
+- `cache_key`,
+- `cache_hit`,
+- `generation_seconds`.
+
+A failed segment is left silent in a preview export and can be selected in the scenario table and regenerated later.
+
+## Performance log
+
+Each completed dialogue logs at least:
+
+- text length,
+- target time window,
+- provider/model,
+- CPU/CUDA/cloud device,
+- generated WAV duration,
+- generation time,
+- cache HIT/MISS,
+- fallback reason when applicable.
+
+CPU XTTS can be much slower than real time on older CPUs. Persistent cache is therefore enabled by default.
+
+## Test voice
+
+Use **Test hlasu** after installing XTTS and selecting a profile.
+
+A test WAV is generated into the system temporary directory and its path and generation time are shown in the log.
+
+## Real XTTS integration tests
+
+Normal CI does not download a multi-gigabyte model. Unit tests mock the local worker.
+
+To run the real tests on the target Windows PC, set:
+
+```bat
+set RUN_DUBBER_XTTS_INTEGRATION=1
+set DUBBER_XTTS_REFERENCE_WAV=C:\path\voice.wav
+set DUBBER_XTTS_DEVICE=cpu
+.venv\Scripts\python.exe -m pytest -m xtts_integration -q
+```
+
+Optional separate male/female references:
+
+```bat
+set DUBBER_XTTS_FEMALE_WAV=C:\path\female.wav
+set DUBBER_XTTS_MALE_WAV=C:\path\male.wav
+```
+
+The integration test contains ordinary, vulgar, and an exact explicit test line previously supplied for Dubber testing. Those strings are not rewritten by the test.
