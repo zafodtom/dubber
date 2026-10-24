@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import time
 import uuid
@@ -12,10 +13,13 @@ from typing import Callable
 from .media import (
     MediaError,
     build_dub_track,
+    build_mixed_track,
     change_tempo,
+    match_dub_loudness_to_original,
     polish_xtts_audio,
     mux_video_cz_only,
     mux_video_dual_audio,
+    mux_video_mixed,
     safe_rmtree,
     trim_edge_silence,
     wav_duration,
@@ -52,6 +56,8 @@ class DubberPipeline:
         xtts_speed: float = 1.08,
         xtts_compact_pauses: bool = True,
         match_srt_duration: bool = True,
+        loudness_match: bool = True,
+        loudness_offset_lu: float = 0.0,
         max_tempo_factor: float = 1.50,
         cache_enabled: bool = True,
         force_segment_ids: set[str] | None = None,
@@ -74,6 +80,8 @@ class DubberPipeline:
         self.xtts_speed = max(0.5, min(2.0, float(xtts_speed)))
         self.xtts_compact_pauses = bool(xtts_compact_pauses)
         self.match_srt_duration = bool(match_srt_duration)
+        self.loudness_match = bool(loudness_match)
+        self.loudness_offset_lu = max(-12.0, min(12.0, float(loudness_offset_lu)))
         self.max_tempo_factor = max(1.05, min(4.0, float(max_tempo_factor)))
         self.cache_enabled = cache_enabled
         self.force_segment_ids = set(force_segment_ids or set())
@@ -327,6 +335,7 @@ class DubberPipeline:
         voice_instruction: str,
         output_dir: str,
         generate_cz_only: bool = True,
+        generate_mixed: bool = True,
     ) -> dict[str, str]:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -447,18 +456,22 @@ class DubberPipeline:
                                 raise
 
                             trim_edge_silence(raw, trimmed)
-                            if getattr(speech, "provider_id", "") == "xtts" and self.xtts_compact_pauses:
+                            duration = wav_duration(trimmed)
+                            if (
+                                getattr(speech, "provider_id", "") == "xtts"
+                                and self.xtts_compact_pauses
+                                and duration > available * 1.05
+                            ):
                                 polished = audio_dir / f"{seg.id}p.wav"
-                                before_pause = wav_duration(trimmed)
+                                before_pause = duration
                                 polish_xtts_audio(trimmed, polished)
                                 polished.replace(trimmed)
-                                after_pause = wav_duration(trimmed)
-                                if before_pause - after_pause >= 0.08:
+                                duration = wav_duration(trimmed)
+                                if before_pause - duration >= 0.08:
                                     self.log(
-                                        f"  XTTS pauzy: {before_pause:.2f} s -> {after_pause:.2f} s "
-                                        f"(zkráceno o {before_pause - after_pause:.2f} s)"
+                                        f"  XTTS dlouhé pauzy: {before_pause:.2f} s -> {duration:.2f} s "
+                                        f"(zkráceno o {before_pause - duration:.2f} s)"
                                     )
-                            duration = wav_duration(trimmed)
                             ratio = duration / available
 
                             if take.refusal and take.text_match is not True:
@@ -510,13 +523,13 @@ class DubberPipeline:
                                         continue
                                     if provider == "xtts":
                                         desired_speed = native_speed * (duration / available) * 0.99
-                                        slower = max(0.85, desired_speed)
+                                        slower = max(0.75, desired_speed)
                                         if slower < native_speed * 0.98:
-                                            if desired_speed < 0.85:
+                                            if desired_speed < 0.75:
                                                 self.log(
                                                     f"  XTTS text je výrazně kratší než SRT okno; "
                                                     f"požadovaná nativní rychlost by byla {desired_speed:.2f}×. "
-                                                    "Omezuji zpomalení na 0.85× kvůli přirozenosti."
+                                                    "Omezuji nativní XTTS tempo na 0.75×; zbytek případně dorovnám atempo."
                                                 )
                                             else:
                                                 self.log(
@@ -554,18 +567,22 @@ class DubberPipeline:
                                     kind="runtime",
                                 )
                             trim_edge_silence(raw, trimmed)
-                            if getattr(fallback, "provider_id", "") == "xtts" and self.xtts_compact_pauses:
+                            duration = wav_duration(trimmed)
+                            if (
+                                getattr(fallback, "provider_id", "") == "xtts"
+                                and self.xtts_compact_pauses
+                                and duration > available * 1.05
+                            ):
                                 polished = audio_dir / f"{seg.id}fp.wav"
-                                before_pause = wav_duration(trimmed)
+                                before_pause = duration
                                 polish_xtts_audio(trimmed, polished)
                                 polished.replace(trimmed)
-                                after_pause = wav_duration(trimmed)
-                                if before_pause - after_pause >= 0.08:
+                                duration = wav_duration(trimmed)
+                                if before_pause - duration >= 0.08:
                                     self.log(
-                                        f"  XTTS fallback pauzy: {before_pause:.2f} s -> {after_pause:.2f} s "
-                                        f"(zkráceno o {before_pause - after_pause:.2f} s)"
+                                        f"  XTTS fallback dlouhé pauzy: {before_pause:.2f} s -> {duration:.2f} s "
+                                        f"(zkráceno o {before_pause - duration:.2f} s)"
                                     )
-                            duration = wav_duration(trimmed)
                             seg.fallback_used = True
                             seg.fallback_reason = fallback_reason
 
@@ -602,13 +619,13 @@ class DubberPipeline:
                                 change_tempo(trimmed, final_audio, post_factor)
                             elif needs_slower:
                                 requested = ratio
-                                safe_factor = max(0.85, requested)
-                                if requested < 0.85:
+                                safe_factor = max(0.75, requested)
+                                if requested < 0.75:
                                     seg.timing_warning = (
                                         f"Česká replika je příliš krátká pro přirozené vyplnění SRT: "
                                         f"{duration:.2f} s vs {available:.2f} s. "
                                         f"Požadované zpomalení by bylo atempo {requested:.3f}×; "
-                                        "omezeno na 0.85×."
+                                        "omezeno na 0.75×."
                                     )
                                     self.log("  VAROVÁNÍ: " + seg.timing_warning)
                                 post_factor = safe_factor
@@ -679,10 +696,29 @@ class DubberPipeline:
 
         self.progress(84)
         self.log("Skládám českou zvukovou stopu…")
+        raw_dub_track = work / "dub_unmatched.wav"
         dub_track = out_dir / f"{stem}_CZ_dubbing.wav"
-        build_dub_track(active, dub_track)
-        self.progress(90)
+        build_dub_track(active, raw_dub_track)
 
+        loudness_metrics: dict[str, float] = {}
+        if self.loudness_match:
+            try:
+                self.log("Srovnávám hlasitost českého dabingu s originální řečí ve stejných SRT oknech…")
+                loudness_metrics = match_dub_loudness_to_original(
+                    video,
+                    raw_dub_track,
+                    active,
+                    dub_track,
+                    offset_lu=self.loudness_offset_lu,
+                    log=self.log,
+                )
+            except MediaError as exc:
+                self.log(f"Varování: automatické srovnání hlasitosti selhalo: {exc}")
+                shutil.copy2(raw_dub_track, dub_track)
+        else:
+            shutil.copy2(raw_dub_track, dub_track)
+
+        self.progress(90)
         self.log("Vytvářím hlavní MP4 se dvěma zvukovými stopami…")
         final_dual = out_dir / f"{stem}_CZ_dubbed.mp4"
         mux_video_dual_audio(video, dub_track, final_dual, log=self.log)
@@ -691,14 +727,34 @@ class DubberPipeline:
             "audio": str(dub_track),
             "project": str(project_path),
         }
+        if loudness_metrics:
+            result["loudness"] = (
+                f"original {loudness_metrics['original_dialogue_lufs']:.1f} LUFS, "
+                f"CZ before {loudness_metrics['dub_dialogue_lufs_before']:.1f} LUFS, "
+                f"gain {loudness_metrics['gain_db']:+.1f} dB"
+            )
+
         if failed:
             result["failed_segments"] = ", ".join(failed)
             self.log(
                 "VAROVÁNÍ: některé segmenty selhaly a ve výsledné stopě jsou tiché: "
                 + ", ".join(failed)
             )
-        self.progress(96)
+        self.progress(94)
 
+        if generate_mixed:
+            self.log("Vytvářím kombinovaný mix: originální pozadí + český hlas…")
+            mixed_wav = out_dir / f"{stem}_CZ_mix.wav"
+            mixed_video = out_dir / f"{stem}_CZ_mixed.mp4"
+            try:
+                build_mixed_track(video, dub_track, mixed_wav, log=self.log)
+                mux_video_mixed(video, mixed_wav, mixed_video, log=self.log)
+                result["mixed_audio"] = str(mixed_wav)
+                result["mixed_video"] = str(mixed_video)
+            except MediaError as exc:
+                self.log(f"Varování: kombinovaný CZ mix se nepodařilo vytvořit: {exc}")
+
+        self.progress(97)
         if generate_cz_only:
             self.log("Vytvářím doplňkovou variantu pouze s českým hlasem…")
             cz_only = out_dir / f"{stem}_CZ_only.mp4"
@@ -710,5 +766,8 @@ class DubberPipeline:
 
         safe_rmtree(work)
         self.progress(100)
-        self.log("Hotovo – hlavní MP4 obsahuje původní zvuk a český dabing jako dvě samostatné stopy.")
+        self.log(
+            "Hotovo – hlavní MP4 má Original + čistý český dabing; "
+            "volitelně vznikl i kombinovaný mix s originálním pozadím."
+        )
         return result
