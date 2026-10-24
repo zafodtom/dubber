@@ -131,6 +131,7 @@ class Worker(QObject):
                 xtts_speed=p["xtts_speed"],
                 xtts_compact_pauses=p["xtts_compact_pauses"],
                 match_srt_duration=p["match_srt_duration"],
+                adapt_czech_timing=p["adapt_czech_timing"],
                 loudness_match=p["loudness_match"],
                 loudness_offset_lu=p["loudness_offset_lu"],
                 max_tempo_factor=p["max_tempo_factor"],
@@ -286,6 +287,16 @@ class MainWindow(QMainWindow):
         )
         self.match_srt_duration.setChecked(True)
 
+        self.adapt_czech_timing = QCheckBox(
+            "Dabingově přizpůsobit CZ text délce přes OpenAI (jen výrazně krátké/dlouhé repliky)"
+        )
+        self.adapt_czech_timing.setChecked(False)
+        adapt_info = QLabel(
+            "Volitelné: původní CZ SRT zůstává významovým podkladem. Pokud skutečný XTTS take výrazně "
+            "nesedí do času, OpenAI jednou upraví pouze formulaci dané repliky a XTTS ji znovu vygeneruje."
+        )
+        adapt_info.setWordWrap(True)
+
         self.max_tempo_factor = QDoubleSpinBox()
         self.max_tempo_factor.setRange(1.05, 4.00)
         self.max_tempo_factor.setSingleStep(0.05)
@@ -296,8 +307,10 @@ class MainWindow(QMainWindow):
         self.cache_enabled = QCheckBox("Používat persistentní XTTS cache")
         self.cache_enabled.setChecked(True)
 
-        form.addRow("Model pro překlad", self.text_model)
+        form.addRow("Model pro překlad/adaptaci", self.text_model)
         form.addRow("Synchronizace SRT", self.match_srt_duration)
+        form.addRow("CZ text a timing", self.adapt_czech_timing)
+        form.addRow("", adapt_info)
         form.addRow("Varování nad finálním zrychlením", self.max_tempo_factor)
         form.addRow("Cache", self.cache_enabled)
 
@@ -470,6 +483,7 @@ class MainWindow(QMainWindow):
         self.output.setText(data.get("output", ""))
         self.text_model.setCurrentText(data.get("text_model", "gpt-5.6-luna"))
         self.match_srt_duration.setChecked(bool(data.get("match_srt_duration", True)))
+        self.adapt_czech_timing.setChecked(bool(data.get("adapt_czech_timing", False)))
         self.max_tempo_factor.setValue(float(data.get("max_tempo_factor", 1.50)))
         self.cache_enabled.setChecked(bool(data.get("cache_enabled", True)))
 
@@ -503,6 +517,7 @@ class MainWindow(QMainWindow):
             "output": self.output.text(),
             "text_model": self.text_model.currentText().strip(),
             "match_srt_duration": self.match_srt_duration.isChecked(),
+            "adapt_czech_timing": self.adapt_czech_timing.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "xtts_home": self.xtts_home.text(),
@@ -539,6 +554,7 @@ class MainWindow(QMainWindow):
             "api_key": self.api_key.text().strip(),
             "text_model": self.text_model.currentText().strip(),
             "match_srt_duration": self.match_srt_duration.isChecked(),
+            "adapt_czech_timing": self.adapt_czech_timing.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "xtts_home": self.xtts_home.text() or str(default_xtts_home()),
@@ -562,6 +578,8 @@ class MainWindow(QMainWindow):
                 required.append(("CZ nebo EN SRT", ""))
             if not p["cz_srt"] and p["en_srt"] and not p["api_key"]:
                 required.append(("OpenAI API key pro EN→CZ překlad", p["api_key"]))
+            if p["adapt_czech_timing"] and not p["api_key"]:
+                required.append(("OpenAI API key pro dabingovou adaptaci CZ textu", p["api_key"]))
 
         if mode in {"full", "render", "regenerate"}:
             required += [
