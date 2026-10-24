@@ -6,7 +6,8 @@ from PySide6.QtWidgets import QApplication
 from dubber.gui import MainWindow
 
 
-def test_main_window_and_script_table() -> None:
+def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("APPDATA", str(tmp_path))
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
     window._fill_table([
@@ -25,4 +26,7 @@ def test_main_window_and_script_table() -> None:
     ])
     assert window.table.rowCount() == 1
     assert window.table.item(0, 4).text() == "Ahoj."
+    assert window.tts_model.currentText() == "gpt-realtime-2.1-mini"
+    assert window.timing_mode.currentData() == "adaptive"
+    assert window.verify_tts_text.isChecked()
     window.close()
