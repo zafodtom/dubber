@@ -52,6 +52,8 @@ class Worker(QObject):
                 api_key=p["api_key"], text_model=p["text_model"], tts_model=p["tts_model"],
                 voice=p["voice"], timing_mode=p["timing_mode"],
                 verify_tts_text=p["verify_tts_text"],
+                fallback_on_mismatch=p["fallback_on_mismatch"],
+                fallback_tts_model=p["fallback_tts_model"],
                 log=self.log.emit, progress=self.progress.emit,
             )
             if self.mode in {"prepare", "full"}:
@@ -171,11 +173,18 @@ class MainWindow(QMainWindow):
         self.verify_tts_text = QCheckBox("Ověřit transkript vygenerovaného audia proti textu titulku")
         self.verify_tts_text.setChecked(True)
 
+        self.fallback_on_mismatch = QCheckBox("Při odmítnutí nebo změně textu použít legacy TTS")
+        self.fallback_on_mismatch.setChecked(True)
+        self.fallback_tts_model = QComboBox(); self.fallback_tts_model.setEditable(True)
+        self.fallback_tts_model.addItems(["gpt-4o-mini-tts-2025-12-15"])
+
         form.addRow("Model pro text", self.text_model)
         form.addRow("Hlasový model", self.tts_model)
         form.addRow("Hlas", self.voice)
         form.addRow("Časování TTS", self.timing_mode)
         form.addRow("Kontrola textu", self.verify_tts_text)
+        form.addRow("Fallback", self.fallback_on_mismatch)
+        form.addRow("Fallback TTS model", self.fallback_tts_model)
         realtime_info = QLabel(
             "Doporučeno: gpt-realtime-2.1-mini. Jedna Realtime session drží stejný hlas pro celé video; "
             "cílová délka každého titulku se posílá přímo modelu."
@@ -236,6 +245,10 @@ class MainWindow(QMainWindow):
         timing_i = self.timing_mode.findData(timing)
         self.timing_mode.setCurrentIndex(timing_i if timing_i >= 0 else 0)
         self.verify_tts_text.setChecked(bool(data.get("verify_tts_text", True)))
+        self.fallback_on_mismatch.setChecked(bool(data.get("fallback_on_mismatch", True)))
+        self.fallback_tts_model.setCurrentText(
+            data.get("fallback_tts_model", "gpt-4o-mini-tts-2025-12-15")
+        )
         self.cz_only.setChecked(bool(data.get("cz_only", True)))
         try:
             saved = keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
@@ -252,6 +265,8 @@ class MainWindow(QMainWindow):
             "tts_model": self.tts_model.currentText().strip(), "voice": self.voice.currentText(),
             "timing_mode": self.timing_mode.currentData() or "adaptive",
             "verify_tts_text": self.verify_tts_text.isChecked(),
+            "fallback_on_mismatch": self.fallback_on_mismatch.isChecked(),
+            "fallback_tts_model": self.fallback_tts_model.currentText().strip(),
             "cz_only": self.cz_only.isChecked(),
         }
         settings_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -273,6 +288,8 @@ class MainWindow(QMainWindow):
             "voice": self.voice.currentText(),
             "timing_mode": self.timing_mode.currentData() or "adaptive",
             "verify_tts_text": self.verify_tts_text.isChecked(),
+            "fallback_on_mismatch": self.fallback_on_mismatch.isChecked(),
+            "fallback_tts_model": self.fallback_tts_model.currentText().strip(),
             "cz_only": self.cz_only.isChecked(),
         }
 
