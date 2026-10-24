@@ -138,6 +138,7 @@ class Worker(QObject):
                 xtts_device=p["xtts_device"],
                 xtts_default_profile=p["xtts_profile"],
                 xtts_speed=p["xtts_speed"],
+                max_tempo_factor=p["max_tempo_factor"],
                 cache_enabled=p["cache_enabled"],
                 force_segment_ids=self.force_segment_ids,
                 cancel=self.cancel_event.is_set,
@@ -294,6 +295,13 @@ class MainWindow(QMainWindow):
         self.timing_mode.addItem("Pouze model – bez FFmpeg zrychlení", "model_only")
         self.timing_mode.addItem("Přesné – těsnější finální dorovnání", "precise")
 
+        self.max_tempo_factor = QDoubleSpinBox()
+        self.max_tempo_factor.setRange(1.05, 4.00)
+        self.max_tempo_factor.setSingleStep(0.05)
+        self.max_tempo_factor.setDecimals(2)
+        self.max_tempo_factor.setValue(1.50)
+        self.max_tempo_factor.setSuffix("×")
+
         self.verify_tts_text = QCheckBox("Ověřit OpenAI transkript proti textu titulku")
         self.verify_tts_text.setChecked(True)
 
@@ -305,6 +313,7 @@ class MainWindow(QMainWindow):
         form.addRow("OpenAI hlasový model", self.tts_model)
         form.addRow("OpenAI hlas", self.voice)
         form.addRow("Časování TTS", self.timing_mode)
+        form.addRow("Varování nad atempo", self.max_tempo_factor)
         form.addRow("Kontrola textu", self.verify_tts_text)
         form.addRow("Cache", self.cache_enabled)
 
@@ -466,6 +475,7 @@ class MainWindow(QMainWindow):
         timing_i = self.timing_mode.findData(data.get("timing_mode", "adaptive"))
         self.timing_mode.setCurrentIndex(timing_i if timing_i >= 0 else 0)
         self.verify_tts_text.setChecked(bool(data.get("verify_tts_text", True)))
+        self.max_tempo_factor.setValue(float(data.get("max_tempo_factor", 1.50)))
         self.cache_enabled.setChecked(bool(data.get("cache_enabled", True)))
 
         self.fallback_on_mismatch.setChecked(bool(data.get("fallback_on_mismatch", True)))
@@ -502,6 +512,7 @@ class MainWindow(QMainWindow):
             "voice": self.voice.currentText(),
             "timing_mode": self.timing_mode.currentData() or "adaptive",
             "verify_tts_text": self.verify_tts_text.isChecked(),
+            "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "fallback_on_mismatch": self.fallback_on_mismatch.isChecked(),
             "fallback_provider": self.fallback_provider.currentData() or "xtts",
@@ -540,6 +551,7 @@ class MainWindow(QMainWindow):
             "voice": self.voice.currentText(),
             "timing_mode": self.timing_mode.currentData() or "adaptive",
             "verify_tts_text": self.verify_tts_text.isChecked(),
+            "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "fallback_on_mismatch": self.fallback_on_mismatch.isChecked(),
             "fallback_provider": self.fallback_provider.currentData() or "xtts",
@@ -701,6 +713,8 @@ class MainWindow(QMainWindow):
     def _status_for_segment(self, s: dict) -> str:
         if s.get("generation_error"):
             return "CHYBA: " + str(s["generation_error"])[:160]
+        if s.get("timing_warning"):
+            return "VAROVÁNÍ: " + str(s["timing_warning"])[:160]
         if s.get("fallback_used"):
             return "Fallback: " + str(s.get("tts_model_used") or "")
         if s.get("cache_hit"):
