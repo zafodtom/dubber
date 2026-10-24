@@ -45,14 +45,14 @@ def _patch_media(monkeypatch) -> None:
         pipeline_module,
         "match_dub_loudness_to_original",
         lambda video, dub, segments, output, offset_lu=0.0, log=None: (
-            Path(output).write_bytes(Path(dub).read_bytes())
-            or {
+            Path(output).write_bytes(Path(dub).read_bytes()),
+            {
                 "original_dialogue_lufs": -24.0,
                 "dub_dialogue_lufs_before": -18.0,
                 "target_lufs": -24.0,
                 "gain_db": -6.0,
-            }
-        ),
+            },
+        )[1],
     )
     monkeypatch.setattr(
         pipeline_module,
