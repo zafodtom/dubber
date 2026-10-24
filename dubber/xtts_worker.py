@@ -17,11 +17,18 @@ import os
 import sys
 import time
 import traceback
+import warnings
 import wave
 from pathlib import Path
 
 MODEL_NAME = "tts_models/multilingual/multi-dataset/xtts_v2"
 MODEL_VERSION = "2.0.3"
+
+warnings.filterwarnings(
+    "ignore",
+    message=r"In 2\.9, this function's implementation will be changed.*",
+    category=UserWarning,
+)
 
 
 def _emit(payload: dict) -> None:
@@ -141,8 +148,10 @@ def _serve(home: Path, requested_device: str) -> int:
             profile_key = str(cmd.get("profile_key") or reference)
             speed = float(cmd.get("speed", 1.0))
             temperature = float(cmd.get("temperature", 0.85))
-            top_p = float(cmd.get("top_p", 0.85))
-            top_k = int(cmd.get("top_k", 50))
+            length_penalty = float(cmd.get("length_penalty", 1.0))
+            repetition_penalty = float(cmd.get("repetition_penalty", 4.0))
+            top_p = float(cmd.get("top_p", 0.80))
+            top_k = int(cmd.get("top_k", 40))
 
             if not text:
                 raise ValueError("XTTS dostal prázdný text.")
@@ -173,6 +182,8 @@ def _serve(home: Path, requested_device: str) -> int:
                 "voice_dir": str(voices_dir),
                 "speed": max(0.5, min(2.0, speed)),
                 "temperature": max(0.05, min(1.5, temperature)),
+                "length_penalty": max(-2.0, min(2.0, length_penalty)),
+                "repetition_penalty": max(1.0, min(12.0, repetition_penalty)),
                 "top_p": max(0.1, min(1.0, top_p)),
                 "top_k": max(1, min(100, top_k)),
             }
