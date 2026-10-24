@@ -41,6 +41,9 @@ class DubbingSegment:
     audio_path: str = ""
     audio_duration: float = 0.0
     speed: float = 1.0
+    tts_model_used: str = ""
+    fallback_used: bool = False
+    fallback_reason: str = ""
 
     @property
     def window(self) -> float:
