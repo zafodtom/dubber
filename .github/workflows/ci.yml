@@ -42,6 +42,7 @@ jobs:
           --collect-all imageio_ffmpeg
           --collect-submodules keyring.backends
           --collect-submodules websocket
+          --add-data "dubber/xtts_worker.py;dubber"
           app.py
       - name: Upload Windows build
         continue-on-error: true
