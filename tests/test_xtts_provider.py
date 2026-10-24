@@ -399,3 +399,23 @@ def test_openai_session_network_failure_can_fall_back_to_xtts(tmp_path, monkeypa
     assert seg.fallback_used is True
     assert seg.fallback_reason == "primary_session_network"
     assert seg.tts_model_used == "xtts-v2-2.0.3+coqui-tts-0.28.0"
+
+
+
+def test_xtts_auto_prefers_cpu_for_4gb_gpu(monkeypatch, tmp_path: Path) -> None:
+    manager = XttsManager(tmp_path / "xtts")
+    monkeypatch.setattr(manager, "_detect_nvidia_vram_gb", lambda: 4.0)
+    assert manager._select_install_backend("auto") == "cpu"
+
+
+def test_xtts_auto_can_select_cuda_for_supported_vram(monkeypatch, tmp_path: Path) -> None:
+    manager = XttsManager(tmp_path / "xtts")
+    monkeypatch.setattr(manager, "_detect_nvidia_vram_gb", lambda: 8.0)
+    assert manager._select_install_backend("auto") == "cuda"
+
+
+def test_explicit_cuda_rejects_4gb_gpu(monkeypatch, tmp_path: Path) -> None:
+    manager = XttsManager(tmp_path / "xtts")
+    monkeypatch.setattr(manager, "_detect_nvidia_vram_gb", lambda: 4.0)
+    with pytest.raises(TTSProviderError):
+        manager._select_install_backend("cuda")
