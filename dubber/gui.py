@@ -351,9 +351,12 @@ class MainWindow(QMainWindow):
         profile_lay.addWidget(self.xtts_profile, 1)
         self.add_profile_btn = QPushButton("Přidat WAV…")
         self.add_profile_btn.clicked.connect(self._add_xtts_profile)
+        self.edit_profile_btn = QPushButton("Nastavení…")
+        self.edit_profile_btn.clicked.connect(self._edit_xtts_profile)
         self.remove_profile_btn = QPushButton("Odebrat")
         self.remove_profile_btn.clicked.connect(self._remove_xtts_profile)
         profile_lay.addWidget(self.add_profile_btn)
+        profile_lay.addWidget(self.edit_profile_btn)
         profile_lay.addWidget(self.remove_profile_btn)
 
         self.xtts_status = QLabel("XTTS: zjišťuji stav…")
@@ -655,6 +658,45 @@ class MainWindow(QMainWindow):
             f"XTTS profil '{name}' uložen: {dst} | reference {duration:.2f} s | mono PCM 24 kHz"
         )
 
+    def _edit_xtts_profile(self) -> None:
+        name = self.xtts_profile.currentText()
+        profiles = self.profile_store.load()
+        profile = profiles.get(name)
+        if profile is None:
+            QMessageBox.information(self, APP_NAME, "Nejdřív vyberte XTTS hlasový profil.")
+            return
+
+        speed, ok = QInputDialog.getDouble(
+            self, "XTTS profil", "Výchozí rychlost:", profile.speed, 0.50, 1.50, 2
+        )
+        if not ok:
+            return
+        temperature, ok = QInputDialog.getDouble(
+            self, "XTTS profil", "Temperature:", profile.temperature, 0.05, 1.50, 2
+        )
+        if not ok:
+            return
+        top_p, ok = QInputDialog.getDouble(
+            self, "XTTS profil", "Top-p:", profile.top_p, 0.10, 1.00, 2
+        )
+        if not ok:
+            return
+        top_k, ok = QInputDialog.getInt(
+            self, "XTTS profil", "Top-k:", profile.top_k, 1, 100, 1
+        )
+        if not ok:
+            return
+
+        profile.speed = speed
+        profile.temperature = temperature
+        profile.top_p = top_p
+        profile.top_k = top_k
+        self.profile_store.upsert(profile)
+        self._log(
+            f"XTTS profil '{name}' aktualizován: speed={speed:.2f}, "
+            f"temperature={temperature:.2f}, top_p={top_p:.2f}, top_k={top_k}"
+        )
+
     def _remove_xtts_profile(self) -> None:
         name = self.xtts_profile.currentText()
         if not name:
@@ -913,6 +955,7 @@ class MainWindow(QMainWindow):
         for w in (
             self.prepare_btn, self.render_btn, self.full_btn, self.regen_btn,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
+            self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
         ):
             w.setEnabled(not busy)
         self.cancel_btn.setEnabled(busy)
