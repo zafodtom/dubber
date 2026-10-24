@@ -32,11 +32,15 @@ class DubberPipeline:
         text_model: str,
         tts_model: str,
         voice: str,
+        timing_mode: str = "adaptive",
+        verify_tts_text: bool = True,
         log: LogFn | None = None,
         progress: ProgressFn | None = None,
     ) -> None:
         self.ai = OpenAIService(api_key, text_model=text_model, tts_model=tts_model)
         self.voice = voice
+        self.timing_mode = timing_mode
+        self.verify_tts_text = verify_tts_text
         self.log = log or (lambda _: None)
         self.progress = progress or (lambda _: None)
 
@@ -79,6 +83,37 @@ class DubberPipeline:
 
         return segments, voice_instruction
 
+    @staticmethod
+    def _available_seconds(segments: list[DubbingSegment], index: int) -> float:
+        seg = segments[index]
+        next_start = segments[index + 1].start if index + 1 < len(segments) else None
+        own_window = max(0.45, seg.end - seg.start)
+
+        if seg.locked_text:
+            # Keep authoritative Czech timing. We only borrow a tiny real gap to
+            # avoid an unnecessary hard speed correction.
+            extra_gap = 0.12 if next_start is None else min(0.20, max(0.0, next_start - seg.end))
+            return max(0.45, own_window + extra_gap - 0.03)
+
+        hard_end = next_start if next_start is not None else seg.end + 0.70
+        return max(0.45, hard_end - seg.start - 0.05)
+
+    @staticmethod
+    def _timing_correction(duration: float, target: float) -> str:
+        if duration > target:
+            pct = max(1, int(round((duration / target - 1.0) * 100)))
+            return (
+                f"The previous take lasted {duration:.2f} seconds but the target is {target:.2f} seconds. "
+                f"Speak the exact same text about {pct}% faster through natural articulation and shorter pauses. "
+                "Do not sound rushed and do not omit or change any word."
+            )
+        pct = max(1, int(round((1.0 - duration / target) * 100)))
+        return (
+            f"The previous take lasted {duration:.2f} seconds but the target is {target:.2f} seconds. "
+            f"Speak the exact same text about {pct}% more slowly with natural micro-pauses and phrasing. "
+            "Do not add words or artificial silence."
+        )
+
     def render(
         self,
         video: str,
@@ -95,97 +130,127 @@ class DubberPipeline:
         audio_dir = work / "a"
         audio_dir.mkdir(parents=True, exist_ok=True)
         self.log(f"Pracovní audio: {work}")
+        self.log(
+            f"Hlasový engine: {self.ai.tts_model} | hlas: {self.voice} | "
+            f"časování: {self.timing_mode} | kontrola textu: {'ano' if self.verify_tts_text else 'ne'}"
+        )
 
         write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
         (out_dir / f"{stem}_voice_instruction.txt").write_text(voice_instruction, encoding="utf-8")
 
         total = max(1, len(segments))
         self.progress(26)
-        for i, seg in enumerate(segments):
-            self.log(f"TTS {i + 1}/{total}: {seg.czech_text[:75]}")
 
-            next_start = segments[i + 1].start if i + 1 < len(segments) else None
-            own_window = max(0.45, seg.end - seg.start)
-
-            if seg.locked_text:
-                # Keep the dub tightly inside the Czech subtitle timing. A tiny part
-                # of a real following gap may be used to avoid needless acceleration.
-                if next_start is None:
-                    extra_gap = 0.12
-                else:
-                    extra_gap = min(0.20, max(0.0, next_start - seg.end))
-                available = max(0.45, own_window + extra_gap - 0.03)
-            else:
-                hard_end = next_start if next_start is not None else seg.end + 0.70
-                available = max(0.45, hard_end - seg.start - 0.05)
-
-            raw = audio_dir / f"{seg.id}r.wav"
-            trimmed = audio_dir / f"{seg.id}t.wav"
-
-            instructions = voice_instruction.strip()
-            if seg.locked_text:
-                instructions += (
-                    " Read this entire Czech subtitle as one single continuous utterance. "
-                    "Speak every word exactly as written. Do not split the line into separate fragments, "
-                    "do not restart the voice mid-subtitle, and keep pauses short and natural."
-                )
-            elif seg.delivery:
-                instructions += f" Segment delivery: {seg.delivery}"
-
-            tts_speed = 1.0
-            self.ai.synthesize(seg.czech_text, raw, self.voice, instructions, speed=tts_speed)
-            trim_edge_silence(raw, trimmed)
-            duration = wav_duration(trimmed)
-
-            if seg.locked_text and duration > available * 1.03:
-                # Regenerate the SAME complete subtitle at a faster native TTS speed.
-                # This usually sounds more natural than applying a large post-process
-                # tempo stretch. A small residual mismatch is handled by atempo below.
-                requested = duration / available
-                tts_speed = min(1.50, max(1.05, requested))
-                self.log(
-                    f"  Celý titulek je dlouhý ({duration:.2f} s / {available:.2f} s). "
-                    f"Generuji znovu celý stejný text rychlostí {tts_speed:.2f}×…"
-                )
-                self.ai.synthesize(seg.czech_text, raw, self.voice, instructions, speed=tts_speed)
-                trim_edge_silence(raw, trimmed)
-                duration = wav_duration(trimmed)
-
-            elif not seg.locked_text:
-                # Only automatic-translation mode may alter wording.
-                for attempt in range(2):
-                    if duration <= available * 1.18:
-                        break
+        try:
+            with self.ai.speech_session(
+                voice=self.voice,
+                voice_instruction=voice_instruction,
+                log=self.log,
+            ) as speech:
+                for i, seg in enumerate(segments):
+                    available = self._available_seconds(segments, i)
                     self.log(
-                        f"  Replika {seg.id} je dlouhá ({duration:.2f} s / {available:.2f} s), "
-                        "zkouším kratší formulaci…"
+                        f"TTS {i + 1}/{total}: cíl {available:.2f} s | "
+                        f"{seg.czech_text[:75]}"
                     )
-                    seg.czech_text = self.ai.shorten_segment(seg, target_seconds=available * 0.95)
-                    self.ai.synthesize(seg.czech_text, raw, self.voice, instructions)
-                    trim_edge_silence(raw, trimmed)
-                    duration = wav_duration(trimmed)
 
-            final_audio = audio_dir / f"{seg.id}.wav"
-            post_factor = 1.0
-            if duration > available:
-                post_factor = duration / available
-                self.log(
-                    f"  Jemné časové dorovnání: {duration:.2f} s -> {available:.2f} s "
-                    f"(atempo {post_factor:.3f}×)"
-                )
-                change_tempo(trimmed, final_audio, post_factor)
-            else:
-                final_audio.write_bytes(trimmed.read_bytes())
+                    raw = audio_dir / f"{seg.id}r.wav"
+                    trimmed = audio_dir / f"{seg.id}t.wav"
+                    correction = ""
+                    take = None
+                    duration = 0.0
 
-            seg.audio_path = str(final_audio)
-            seg.audio_duration = wav_duration(final_audio)
-            seg.speed = tts_speed * post_factor
-            self.progress(26 + int(56 * (i + 1) / total))
+                    # Realtime gets up to three takes. It first composes the pace
+                    # itself; FFmpeg is deliberately not the primary timing tool.
+                    max_takes = 3 if self.ai.tts_model.startswith("gpt-realtime-") else 2
+                    for attempt in range(max_takes):
+                        take = speech.synthesize(
+                            seg.czech_text,
+                            raw,
+                            target_seconds=available,
+                            local_instruction=seg.delivery,
+                            correction_instruction=correction,
+                            verify_text=self.verify_tts_text,
+                            segment_id=seg.id,
+                        )
+                        trim_edge_silence(raw, trimmed)
+                        duration = wav_duration(trimmed)
+                        ratio = duration / available
+
+                        text_bad = self.verify_tts_text and take.text_match is False
+                        if text_bad:
+                            self.log(
+                                f"  Realtime kontrola textu: neshoda. "
+                                f"Transkript: {take.transcript[:120]!r}"
+                            )
+                            correction = (
+                                "The previous take did not match the script exactly. "
+                                "Repeat the user input verbatim, word for word, with no additions or omissions. "
+                                + self._timing_correction(duration, available)
+                            )
+                            if attempt + 1 < max_takes:
+                                self.log("  Opakuji stejný titulek kvůli přesnosti textu…")
+                                continue
+
+                        # In adaptive/model-only modes let the voice model make a
+                        # second timing attempt when the miss is material. Shorter
+                        # audio is less harmful, so retry only a large undershoot.
+                        timing_retry = (
+                            self.timing_mode in {"adaptive", "model_only"}
+                            and (ratio > 1.12 or ratio < 0.72)
+                        )
+                        if timing_retry and attempt + 1 < max_takes:
+                            correction = self._timing_correction(duration, available)
+                            self.log(
+                                f"  Model minul cíl: {duration:.2f} s / {available:.2f} s. "
+                                "Generuji nový take s korekcí přirozeného tempa…"
+                            )
+                            continue
+                        break
+
+                    if take is not None and self.verify_tts_text and take.text_match is False:
+                        self.log(
+                            "  VAROVÁNÍ: ani poslední Realtime transkript se neshoduje přesně se skriptem. "
+                            "Audio ponechávám, ale segment zkontroluj."
+                        )
+
+                    final_audio = audio_dir / f"{seg.id}.wav"
+                    post_factor = 1.0
+                    if self.timing_mode == "model_only":
+                        final_audio.write_bytes(trimmed.read_bytes())
+                        if duration > available:
+                            self.log(
+                                f"  Pouze model: audio je o {duration - available:.2f} s delší než okno; "
+                                "FFmpeg tempo záměrně nepoužívám."
+                            )
+                    else:
+                        tolerance = 1.01 if self.timing_mode == "precise" else 1.05
+                        if duration > available * tolerance:
+                            post_factor = duration / available
+                            self.log(
+                                f"  Finální jemné dorovnání: {duration:.2f} s -> {available:.2f} s "
+                                f"(atempo {post_factor:.3f}×)"
+                            )
+                            change_tempo(trimmed, final_audio, post_factor)
+                        else:
+                            final_audio.write_bytes(trimmed.read_bytes())
+
+                    seg.audio_path = str(final_audio)
+                    seg.audio_duration = wav_duration(final_audio)
+                    seg.speed = post_factor
+                    self.progress(26 + int(56 * (i + 1) / total))
+        except Exception:
+            # Keep the work folder on failure so a generated take can be inspected.
+            self.log(f"Pracovní audio ponecháno kvůli chybě: {work}")
+            raise
 
         write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
         project_data = {
             "video": str(Path(video).resolve()),
             "voice": self.voice,
+            "tts_model": self.ai.tts_model,
+            "timing_mode": self.timing_mode,
+            "verify_tts_text": self.verify_tts_text,
             "voice_instruction": voice_instruction,
             "segments": [asdict(s) for s in segments],
         }
