@@ -74,14 +74,14 @@ Explicit CUDA installation uses the PyTorch 2.8 CUDA 12.6 wheel because newer CU
 
 The managed installer:
 
-1. creates an isolated Python 3.12 venv,
+1. creates an isolated compatible Python 3.10–3.14 x64 venv,
 2. installs the selected PyTorch backend,
 3. installs `coqui-tts==0.28.0`,
 4. downloads XTTS-v2 (roughly 2.1 GB of model files),
 5. loads the model once to verify it,
 6. writes `model_ready.json`.
 
-A local **Python 3.12 x64** installation is currently required for the XTTS virtual environment and must remain installed while local XTTS is used. The main Dubber EXE itself does not depend on system Python. All venv/package/model commands are still launched from the GUI; ordinary use does not require running them manually.
+A local **64-bit Python 3.10–3.14** installation is required to create the XTTS virtual environment. When Dubber is run from source, it first reuses the compatible base Python behind the existing Dubber venv; otherwise it discovers a supported version through the Windows Python launcher. The main Dubber EXE itself does not bundle Python for XTTS. All venv/package/model commands are still launched from the GUI; ordinary use does not require running them manually.
 
 ## Voice profiles
 
