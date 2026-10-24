@@ -241,11 +241,12 @@ def extract_speech_windows(
 
     filters: list[str] = []
     labels: list[str] = []
-    stream = "0:a:0"
+    split_labels = "".join(f"[src{i}]" for i in range(len(windows)))
+    filters.append(f"[0:a:0]asplit={len(windows)}{split_labels}")
     for i, seg in enumerate(windows):
         label = f"w{i}"
         filters.append(
-            f"[{stream}]atrim=start={seg.start:.6f}:end={seg.end:.6f},"
+            f"[src{i}]atrim=start={seg.start:.6f}:end={seg.end:.6f},"
             f"asetpts=PTS-STARTPTS[{label}]"
         )
         labels.append(f"[{label}]")
