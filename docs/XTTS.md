@@ -254,6 +254,14 @@ OpenAI Realtime/Speech TTS and legacy voice fallback are no longer part of Dubbe
 For timing, Dubber prefers re-generating XTTS with a calibrated native speed. It does not slow an already generated short WAV with FFmpeg. A take that remains short after calibration is kept natural and the remaining subtitle window stays silent.
 
 
+## Optional Czech timing-aware text adaptation
+
+Exact Czech SRT remains available as a fully local mode. When timing-aware Czech adaptation is enabled, OpenAI is used only as a text editor after the first local XTTS take has been measured.
+
+The adaptation trigger is intentionally coarse: roughly below 80% or above 120% of the SRT speech window. OpenAI receives the authoritative original Czech subtitle, current Czech wording, optional English context, measured XTTS duration, and target duration. It may reformulate, naturally expand, or shorten the line while preserving all material meaning and without inventing new facts. The adapted line is then synthesized locally again.
+
+This is designed for subtitle translations that are semantically correct but too compressed to serve directly as a dubbing script.
+
 ## Deterministic XTTS sampling and source rhythm
 
 Dubber inference revision 4 seeds XTTS deterministically from the exact dialogue text and voice-profile reference hash. Re-generating the same text/profile therefore starts from the same random state.
