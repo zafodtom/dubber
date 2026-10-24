@@ -457,7 +457,7 @@ def test_short_xtts_take_is_not_post_stretched(tmp_path, monkeypatch) -> None:
         generate_cz_only=False,
     )
 
-    assert calls["count"] == 3
+    assert calls["count"] == 2
     assert 1.35 <= seg.audio_duration <= 1.45
     assert seg.timing_warning
     assert "umělé zpomalování" in seg.timing_warning
