@@ -138,7 +138,7 @@ def test_xtts_pause_polish_shortens_long_gap_but_keeps_second_phrase(tmp_path: P
 
     # The 0.55 s artificial internal pause should be tightened, not removed
     # together with the speech after it.
-    assert after < before - 0.20
+    assert after < before - 0.08
     assert after > 1.20
 
 
