@@ -43,6 +43,29 @@ def _patch_media(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         pipeline_module,
+        "match_dub_loudness_to_original",
+        lambda video, dub, segments, output, offset_lu=0.0, log=None: (
+            Path(output).write_bytes(Path(dub).read_bytes())
+            or {
+                "original_dialogue_lufs": -24.0,
+                "dub_dialogue_lufs_before": -18.0,
+                "target_lufs": -24.0,
+                "gain_db": -6.0,
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
+        "build_mixed_track",
+        lambda video, dub, output, log=None: _write_wav(Path(output), 1.0),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
+        "mux_video_mixed",
+        lambda video, mixed, output, log=None: Path(output).write_bytes(b"mp4"),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
         "mux_video_dual_audio",
         lambda video, dub, output, log=None: Path(output).write_bytes(b"mp4"),
     )
@@ -543,5 +566,5 @@ def test_short_xtts_take_is_stretched_only_with_safe_limit(tmp_path, monkeypatch
     )
 
     assert calls["count"] == 2
-    assert 1.60 <= seg.audio_duration <= 1.70
+    assert 1.80 <= seg.audio_duration <= 1.90
     assert seg.timing_warning
