@@ -409,10 +409,6 @@ class MainWindow(QMainWindow):
         script_lay.addWidget(QLabel(
             "Hlas generuje pouze lokální XTTS-v2. OpenAI se používá jen pro překlad EN→CZ, pokud chybí české SRT."
         ))
-        self.voice_instruction = QPlainTextEdit()
-        self.voice_instruction.setPlaceholderText("Vznikne po přípravě textů…")
-        self.voice_instruction.setMaximumHeight(130)
-        script_lay.addWidget(self.voice_instruction)
 
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels([
@@ -871,7 +867,7 @@ class MainWindow(QMainWindow):
             worker_mode,
             params,
             segs,
-            self.voice_instruction.toPlainText().strip(),
+            "",
             force_segment_ids=force_segment_ids,
         )
         self.worker.moveToThread(self.thread)
@@ -899,7 +895,6 @@ class MainWindow(QMainWindow):
     @Slot(object, str)
     def _on_prepared(self, segments: object, instruction: str) -> None:
         self._fill_table(list(segments))
-        self.voice_instruction.setPlainText(instruction)
         self._log(f"Scénář připraven: {len(self.segments)} segmentů.")
 
     @Slot(object)
