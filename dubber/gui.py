@@ -140,6 +140,8 @@ class Worker(QObject):
                 xtts_speed=p["xtts_speed"],
                 xtts_compact_pauses=p["xtts_compact_pauses"],
                 match_srt_duration=p["match_srt_duration"],
+                loudness_match=p["loudness_match"],
+                loudness_offset_lu=p["loudness_offset_lu"],
                 max_tempo_factor=p["max_tempo_factor"],
                 cache_enabled=p["cache_enabled"],
                 force_segment_ids=self.force_segment_ids,
@@ -168,6 +170,7 @@ class Worker(QObject):
                 voice_instruction=instruction,
                 output_dir=p["output_dir"],
                 generate_cz_only=p["cz_only"],
+                generate_mixed=p["mixed_output"],
             )
             self.segments_updated.emit([asdict(s) for s in segments])
             self.finished.emit(result)
@@ -420,9 +423,32 @@ class MainWindow(QMainWindow):
         form.addRow("", info)
 
         audio_info = QLabel("Stopa 1: původní zvuk • Stopa 2: Český dabing")
+        self.loudness_match = QCheckBox("Automaticky srovnat hlasitost CZ s originální řečí v SRT oknech")
+        self.loudness_match.setChecked(True)
+        self.loudness_offset_lu = QDoubleSpinBox()
+        self.loudness_offset_lu.setRange(-12.0, 12.0)
+        self.loudness_offset_lu.setSingleStep(0.5)
+        self.loudness_offset_lu.setDecimals(1)
+        self.loudness_offset_lu.setValue(0.0)
+        self.loudness_offset_lu.setSuffix(" LU")
+
+        self.mixed_output = QCheckBox("Vytvořit CZ mix: originální pozadí + český hlas")
+        self.mixed_output.setChecked(True)
         self.cz_only = QCheckBox("Vytvořit navíc variantu pouze s českým hlasem")
         self.cz_only.setChecked(True)
+
+        mix_info = QLabel(
+            "CZ mix není source-separation: při české řeči Dubber plynule ztlumí celou originální "
+            "audio stopu a přes ni přimíchá český hlas. Hudba a ruchy tak zůstanou, ale původní "
+            "anglický hlas může být při řeči ještě slabě slyšitelný."
+        )
+        mix_info.setWordWrap(True)
+
         form.addRow("Audio v hlavním MP4", audio_info)
+        form.addRow("Hlasitost dabingu", self.loudness_match)
+        form.addRow("CZ hlas vs originál", self.loudness_offset_lu)
+        form.addRow("Kombinovaný výstup", self.mixed_output)
+        form.addRow("", mix_info)
         form.addRow("Další výstup", self.cz_only)
         self.tabs.addTab(input_tab, "1. Vstupy a nastavení")
 
@@ -526,6 +552,9 @@ class MainWindow(QMainWindow):
         self.xtts_speed.setValue(saved_xtts_speed)
         self.xtts_compact_pauses.setChecked(bool(data.get("xtts_compact_pauses", True)))
         self._saved_xtts_profile = data.get("xtts_profile", "")
+        self.loudness_match.setChecked(bool(data.get("loudness_match", True)))
+        self.loudness_offset_lu.setValue(float(data.get("loudness_offset_lu", 0.0)))
+        self.mixed_output.setChecked(bool(data.get("mixed_output", True)))
         self.cz_only.setChecked(bool(data.get("cz_only", True)))
 
         try:
@@ -560,6 +589,9 @@ class MainWindow(QMainWindow):
             "xtts_speed": self.xtts_speed.value(),
             "xtts_compact_pauses": self.xtts_compact_pauses.isChecked(),
             "xtts_pacing_rev": 1,
+            "loudness_match": self.loudness_match.isChecked(),
+            "loudness_offset_lu": self.loudness_offset_lu.value(),
+            "mixed_output": self.mixed_output.isChecked(),
             "cz_only": self.cz_only.isChecked(),
         }
         settings_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -602,6 +634,9 @@ class MainWindow(QMainWindow):
             "xtts_speed": self.xtts_speed.value(),
             "xtts_compact_pauses": self.xtts_compact_pauses.isChecked(),
             "xtts_accept_cpml": self.xtts_accept_cpml.isChecked(),
+            "loudness_match": self.loudness_match.isChecked(),
+            "loudness_offset_lu": self.loudness_offset_lu.value(),
+            "mixed_output": self.mixed_output.isChecked(),
             "cz_only": self.cz_only.isChecked(),
         }
 
