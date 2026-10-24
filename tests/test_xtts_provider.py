@@ -99,7 +99,7 @@ class _FakeXtts:
 
     def synthesize(self, text, output_wav, **kwargs):
         self.counter["calls"] += 1
-        _write_wav(Path(output_wav), 0.8)
+        _write_wav(Path(output_wav), 1.90)
         return TTSTake(
             text_match=True,
             refusal=False,
@@ -478,3 +478,70 @@ def test_legacy_voice_profile_is_migrated_to_stable_czech_defaults(tmp_path: Pat
     assert profile.length_penalty == 1.0
     assert profile.top_p == 0.80
     assert profile.top_k == 40
+
+
+
+def test_locked_subtitle_window_is_exact_target_without_borrowing_gap() -> None:
+    segments = [
+        DubbingSegment(
+            id="000",
+            start=1.0,
+            end=3.0,
+            source_text="",
+            czech_text="První.",
+            locked_text=True,
+        ),
+        DubbingSegment(
+            id="001",
+            start=5.0,
+            end=7.0,
+            source_text="",
+            czech_text="Druhá.",
+            locked_text=True,
+        ),
+    ]
+    assert DubberPipeline._available_seconds(segments, 0) == pytest.approx(2.0)
+    assert DubberPipeline._available_seconds(segments, 1) == pytest.approx(2.0)
+
+
+def test_short_xtts_take_is_stretched_only_with_safe_limit(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    calls = {"count": 0}
+
+    class ShortXtts(_FakeXtts):
+        def synthesize(self, text, output_wav, **kwargs):
+            calls["count"] += 1
+            _write_wav(Path(output_wav), 1.40)
+            return TTSTake(
+                text_match=True,
+                refusal=False,
+                provider_id="xtts",
+                model_id=self.model_id,
+                device="cpu",
+                generation_seconds=0.2,
+            )
+
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        tts_model="gpt-realtime-2.1-mini",
+        voice="marin",
+        tts_provider="xtts",
+        xtts_default_profile="Female 1",
+        match_srt_duration=True,
+        cache_enabled=False,
+    )
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: ShortXtts())
+
+    seg = _segment("Krátká replika.")
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[seg],
+        voice_instruction="Natural.",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+    )
+
+    assert calls["count"] == 2
+    assert 1.60 <= seg.audio_duration <= 1.70
+    assert seg.timing_warning
