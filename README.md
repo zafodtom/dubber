@@ -78,19 +78,19 @@ CZ + EN existují
 
 ## Jak funguje časování
 
-Čas SRT se chápe jako cílové řečové okno zdrojového mluvčího.
+Čas SRT se chápe jako řečové okno zdrojového mluvčího, ale Dubber už nepoužívá XTTS `speed` jako přesný regulátor délky.
 
-Pro každý segment Dubber:
+Pro každý segment:
 
-1. vygeneruje XTTS take s výchozím nativním `speed`,
-2. změří skutečnou délku WAV,
-3. pokud je od cíle více než přibližně 5 %, zkusí další XTTS take s přepočteným nativním `speed`,
-4. může udělat až tři pokusy a vybere take s nejmenší časovou odchylkou,
-5. nativní zpomalení je omezené na **0.90×**, aby se řeč nezačala nepřirozeně táhnout,
-6. pokud je výsledný take stále příliš dlouhý, použije se nakonec FFmpeg `atempo` pro zrychlení,
-7. pokud je stále příliš krátký, **hotový WAV se už uměle nezpomaluje**; zbytek SRT okna zůstane tichý a segment dostane varování.
+1. vznikne přirozený XTTS take,
+2. pokud je replika příliš dlouhá, může vzniknout ještě jeden mírně rychlejší take,
+3. pokud je replika kratší, Dubber analyzuje originální audio ve stejném SRT okně a detekuje jeho nízkoenergetické pauzy,
+4. v českém WAV se najdou přirozené mezery mezi frázemi/slovy a **prodlužují se pouze tyto pauzy** podle rytmu originálu,
+5. vyslovené části české řeči se při tomto kroku časově nenatahují,
+6. pokud je český text i po přenesení pauz lexikálně kratší, zbytek okna zůstane tichý a segment dostane varování,
+7. příliš dlouhý výsledný take lze nakonec jemně zrychlit přes FFmpeg `atempo`.
 
-Tím se preferuje přirozená čeština před mechanickým vyplněním každého milisekundového intervalu.
+XTTS dostává deterministický seed podle textu a hlasového profilu, takže opakovaná generace je stabilnější a srovnání jednotlivých rychlostí není rušeno náhodně jiným samplingem.
 
 ## Lokální XTTS-v2
 
@@ -141,9 +141,9 @@ Pro vstup `video.mp4` typicky vzniknou:
 
 ## Hlasitost a kombinovaný CZ mix
 
-Po sestavení české WAV stopy Dubber vezme **stejná SRT řečová okna** z originální audio stopy a z českého dabingu. Přes FFmpeg loudnorm změří jejich integrovanou hlasitost a český hlas zesílí nebo zeslabí tak, aby odpovídal originální řeči. Volitelný offset v LU dovoluje mít CZ hlas záměrně o něco výš nebo níž.
+Po sestavení české WAV stopy Dubber vezme **stejná SRT řečová okna**, z obou stop vybere pouze aktivní řečové rámce a teprve potom změří LUFS. Automatická korekce je omezená na ±6 dB, takže tichý originál už nemůže český hlas stáhnout o 15–17 dB. Volitelný offset v LU dovoluje mít CZ hlas záměrně výš nebo níž.
 
-Kombinovaný výstup nepoužívá source separation. Dubber používá český hlas jako silný sidechain řídicí signál: při české řeči originální stopu výrazně potlačí a český hlas vloží nad ni, po skončení české repliky originál plynule vrátí. Hudba a ruchy tak zůstávají zachované, ale pro úplné odstranění anglického dialogu by byl potřeba samostatný source-separation model.
+Kombinovaný výstup nepoužívá source separation. V každém SRT řečovém okně se originální stopa deterministicky stáhne přibližně o 20 dB a český hlas se přidá zhruba +3 dB nad svou čistou úroveň; mimo SRT okna zůstává originál beze změny. Díky tomu anglický hlas už nesoutěží s češtinou na stejné úrovni. Pro úplné odstranění anglického dialogu by byl potřeba samostatný source-separation model.
 
 ## FFmpeg mux
 
