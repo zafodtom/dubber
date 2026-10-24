@@ -454,22 +454,6 @@ class DubberPipeline:
                     )
                     self.progress(26 + int(56 * (i + 1) / total))
         except GenerationCancelled:
-                        raise
-                    except Exception as exc:
-                        seg.audio_path = ""
-                        seg.audio_duration = 0.0
-                        seg.generation_error = str(exc)
-                        failed.append(seg.id)
-                        self.log(f"  CHYBA segmentu {seg.id}: {exc}")
-
-                    self._save_project(
-                        path=project_path,
-                        video=video,
-                        voice_instruction=voice_instruction,
-                        segments=segments,
-                    )
-                    self.progress(26 + int(56 * (i + 1) / total))
-        except GenerationCancelled:
             self._save_project(
                 path=project_path,
                 video=video,
