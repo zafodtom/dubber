@@ -276,7 +276,7 @@ class MainWindow(QMainWindow):
         key_lay.setContentsMargins(0, 0, 0, 0)
         key_lay.addWidget(self.api_key)
         key_lay.addWidget(self.save_key)
-        form.addRow("OpenAI API key (jen EN→CZ překlad)", key_wrap)
+        form.addRow("OpenAI API key (EN→CZ překlad / CZ timing adaptace)", key_wrap)
 
         self.text_model = QComboBox()
         self.text_model.setEditable(True)
