@@ -218,11 +218,16 @@ class XttsManager:
         self.log("XTTS: aktualizuji pip…")
         self._run_stream([str(self.python), "-m", "pip", "install", "--upgrade", "pip"])
 
-        self.log("XTTS: instaluji CPU PyTorch (priorita kompatibility)…")
+        if device == "cuda":
+            self.log("XTTS: instaluji PyTorch 2.8 / CUDA 12.6 (legacy GPU kompatibilita)…")
+            torch_index = "https://download.pytorch.org/whl/cu126"
+        else:
+            self.log("XTTS: instaluji CPU PyTorch 2.8 (doporučený stabilní režim)…")
+            torch_index = "https://download.pytorch.org/whl/cpu"
         self._run_stream([
             str(self.python), "-m", "pip", "install",
-            "--index-url", "https://download.pytorch.org/whl/cpu",
-            "torch>=2.2,<2.9", "torchaudio",
+            "--index-url", torch_index,
+            "torch==2.8.0", "torchaudio==2.8.0",
         ])
 
         self.log(f"XTTS: instaluji coqui-tts {COQUI_TTS_VERSION}…")
