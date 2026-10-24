@@ -324,7 +324,7 @@ class XttsManager:
 
 class XttsSession:
     provider_id = "xtts"
-    model_id = f"xtts-v2-{XTTS_MODEL_VERSION}"
+    model_id = f"xtts-v2-{XTTS_MODEL_VERSION}+coqui-tts-{COQUI_TTS_VERSION}"
 
     def __init__(
         self,
