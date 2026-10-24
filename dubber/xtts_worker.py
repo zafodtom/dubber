@@ -102,6 +102,7 @@ def _wav_duration(path: Path) -> float:
 
 
 def _serve(home: Path, requested_device: str) -> int:
+    _emit({"type": "status", "stage": "loading", "message": "Načítám XTTS-v2 model do paměti…"})
     model_api, device = _load(home, requested_device)
     tts_model = model_api.synthesizer.tts_model
     embeddings: dict[str, tuple[object, object]] = {}
