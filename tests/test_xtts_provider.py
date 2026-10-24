@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import wave
+from pathlib import Path
+
+import pytest
+
+from dubber.models import DubbingSegment
+from dubber.openai_service import SpeechTake
+from dubber.pipeline import DubberPipeline
+from dubber.tts_cache import TTSCache
+from dubber.tts_provider import GenerationCancelled, TTSTake, TTSProviderError
+from dubber.xtts import XttsProfileStore, XttsVoiceProfile
+
+
+def _write_wav(path: Path, seconds: float = 0.8) -> None:
+    rate = 24000
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * int(rate * seconds))
+
+
+def _patch_media(monkeypatch) -> None:
+    import dubber.pipeline as pipeline_module
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "trim_edge_silence",
+        lambda src, dst: Path(dst).write_bytes(Path(src).read_bytes()),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
+        "build_dub_track",
+        lambda segments, output: _write_wav(Path(output), 1.0),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
+        "mux_video_dual_audio",
+        lambda video, dub, output, log=None: Path(output).write_bytes(b"mp4"),
+    )
+
+
+class _PrimaryRefusal:
+    provider_id = "openai"
+    model_id = "gpt-realtime-2.1-mini"
+    device = "cloud"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def synthesize(self, text, output_wav, **kwargs):
+        _write_wav(Path(output_wav))
+        return SpeechTake(
+            transcript="Omlouvám se, ale tohle nemůžu namluvit.",
+            text_match=False,
+            refusal=True,
+            provider_id="openai",
+            model_id=self.model_id,
+            device="cloud",
+        )
+
+
+class _FakeXtts:
+    provider_id = "xtts"
+    model_id = "xtts-v2-2.0.3"
+    device = "cpu"
+
+    def __init__(self, counter: dict[str, int] | None = None):
+        self.counter = counter if counter is not None else {"calls": 0}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def profile_identity(self, requested: str):
+        return {
+            "name": requested or "Female 1",
+            "reference_sha256": "reference-hash",
+            "speed": 1.0,
+            "temperature": 0.85,
+            "top_p": 0.85,
+            "top_k": 50,
+        }
+
+    def synthesize(self, text, output_wav, **kwargs):
+        self.counter["calls"] += 1
+        _write_wav(Path(output_wav), 0.8)
+        return TTSTake(
+            text_match=True,
+            refusal=False,
+            provider_id="xtts",
+            model_id=self.model_id,
+            device="cpu",
+            generation_seconds=1.25,
+        )
+
+
+def _segment(text: str = "Přesný český text.") -> DubbingSegment:
+    return DubbingSegment(
+        id="000",
+        start=0.0,
+        end=2.0,
+        source_text="source",
+        czech_text=text,
+        locked_text=True,
+        voice_profile="Female 1",
+    )
+
+
+def test_openai_refusal_falls_back_to_xtts(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        tts_model="gpt-realtime-2.1-mini",
+        voice="marin",
+        fallback_on_mismatch=True,
+        fallback_provider="xtts",
+        xtts_default_profile="Female 1",
+        cache_enabled=False,
+    )
+    monkeypatch.setattr(pipe.ai, "speech_session", lambda **kwargs: _PrimaryRefusal())
+    fake_xtts = _FakeXtts()
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: fake_xtts)
+
+    seg = _segment()
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[seg],
+        voice_instruction="Natural.",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+    )
+
+    assert fake_xtts.counter["calls"] == 1
+    assert seg.fallback_used is True
+    assert seg.fallback_reason == "content_refusal"
+    assert seg.tts_model_used == "xtts-v2-2.0.3"
+    assert not seg.generation_error
+
+
+def test_xtts_cache_reuses_same_dialog_and_invalidates_changed_text(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    counter = {"calls": 0}
+    fake_xtts = _FakeXtts(counter)
+
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        tts_model="gpt-realtime-2.1-mini",
+        voice="marin",
+        tts_provider="xtts",
+        xtts_default_profile="Female 1",
+        cache_enabled=True,
+    )
+    pipe.cache = TTSCache(tmp_path / "cache")
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: fake_xtts)
+
+    first = _segment("Stejný text.")
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[first],
+        voice_instruction="Natural.",
+        output_dir=str(tmp_path / "out1"),
+        generate_cz_only=False,
+    )
+    assert counter["calls"] == 1
+    assert first.cache_hit is False
+
+    second = _segment("Stejný text.")
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[second],
+        voice_instruction="Natural.",
+        output_dir=str(tmp_path / "out2"),
+        generate_cz_only=False,
+    )
+    assert counter["calls"] == 1
+    assert second.cache_hit is True
+
+    changed = _segment("Změněný text.")
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[changed],
+        voice_instruction="Natural.",
+        output_dir=str(tmp_path / "out3"),
+        generate_cz_only=False,
+    )
+    assert counter["calls"] == 2
+    assert changed.cache_hit is False
+
+
+def test_force_regeneration_bypasses_cache(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    counter = {"calls": 0}
+    fake_xtts = _FakeXtts(counter)
+
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        tts_model="gpt-realtime-2.1-mini",
+        voice="marin",
+        tts_provider="xtts",
+        xtts_default_profile="Female 1",
+        cache_enabled=True,
+    )
+    pipe.cache = TTSCache(tmp_path / "cache")
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: fake_xtts)
+
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[_segment()],
+        voice_instruction="Natural.",
+        output_dir=str(tmp_path / "first"),
+        generate_cz_only=False,
+    )
+    assert counter["calls"] == 1
+
+    pipe.force_segment_ids = {"000"}
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[_segment()],
+        voice_instruction="Natural.",
+        output_dir=str(tmp_path / "second"),
+        generate_cz_only=False,
+    )
+    assert counter["calls"] == 2
+
+
+def test_local_model_failure_marks_segment(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+
+    class BrokenXtts(_FakeXtts):
+        def synthesize(self, text, output_wav, **kwargs):
+            raise TTSProviderError("Model se nepodařilo načíst.", kind="configuration")
+
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        tts_model="gpt-realtime-2.1-mini",
+        voice="marin",
+        tts_provider="xtts",
+        xtts_default_profile="Female 1",
+        cache_enabled=False,
+    )
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: BrokenXtts())
+    seg = _segment()
+
+    with pytest.raises(TTSProviderError):
+        pipe.render(
+            video=str(tmp_path / "source.mp4"),
+            segments=[seg],
+            voice_instruction="Natural.",
+            output_dir=str(tmp_path),
+            generate_cz_only=False,
+        )
+
+    assert "Model se nepodařilo načíst" in seg.generation_error
+
+
+def test_batch_cancel_preserves_completed_cache(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    counter = {"calls": 0}
+    cancel_state = {"cancel": False}
+
+    class CancelAfterFirst(_FakeXtts):
+        def synthesize(self, text, output_wav, **kwargs):
+            result = super().synthesize(text, output_wav, **kwargs)
+            cancel_state["cancel"] = True
+            return result
+
+    fake = CancelAfterFirst(counter)
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        tts_model="gpt-realtime-2.1-mini",
+        voice="marin",
+        tts_provider="xtts",
+        xtts_default_profile="Female 1",
+        cache_enabled=True,
+        cancel=lambda: cancel_state["cancel"],
+    )
+    pipe.cache = TTSCache(tmp_path / "cache")
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: fake)
+
+    segments = [
+        _segment("První replika."),
+        DubbingSegment(
+            id="001",
+            start=2.1,
+            end=4.0,
+            source_text="source",
+            czech_text="Druhá replika.",
+            locked_text=True,
+            voice_profile="Female 1",
+        ),
+    ]
+
+    with pytest.raises(GenerationCancelled):
+        pipe.render(
+            video=str(tmp_path / "source.mp4"),
+            segments=segments,
+            voice_instruction="Natural.",
+            output_dir=str(tmp_path),
+            generate_cz_only=False,
+        )
+
+    assert counter["calls"] == 1
+    assert segments[0].cache_key
+    assert segments[1].cache_key == ""
+
+
+def test_voice_profiles_keep_separate_reference_hashes(tmp_path) -> None:
+    a = tmp_path / "female.wav"
+    b = tmp_path / "male.wav"
+    _write_wav(a, 0.2)
+    _write_wav(b, 0.3)
+
+    store = XttsProfileStore(tmp_path / "profiles.json")
+    store.upsert(XttsVoiceProfile(name="Female 1", reference_wav=str(a)))
+    store.upsert(XttsVoiceProfile(name="Male 1", reference_wav=str(b)))
+
+    profiles = store.load()
+    assert set(profiles) == {"Female 1", "Male 1"}
+    assert profiles["Female 1"].reference_hash() != profiles["Male 1"].reference_hash()
