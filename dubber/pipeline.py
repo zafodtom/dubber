@@ -229,7 +229,7 @@ class DubberPipeline:
                     provider_id=str(meta.get("provider_id") or getattr(session, "provider_id", "")),
                     model_id=str(meta.get("model_id") or getattr(session, "model_id", "")),
                     device=str(meta.get("device") or getattr(session, "device", "")),
-                    generation_seconds=float(meta.get("generation_seconds") or 0.0),
+                    generation_seconds=0.0,
                     cache_hit=True,
                 )
                 self.log(f"  Cache HIT: {cache_key[:12]} ({take.provider_id}/{take.model_id})")
