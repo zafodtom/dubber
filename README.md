@@ -12,10 +12,11 @@ Desktopová aplikace pro automatický český AI dabing videa přes OpenAI API.
 6. přes OpenAI Realtime API drží jednu hlasovou session pro celý render,
 7. každý český titulek generuje jako jeden souvislý hlasový take,
 8. cílovou délku titulku posílá přímo hlasovému modelu, aby tempo vytvořil přirozeně už při syntéze,
-9. kontroluje transkript vygenerovaného audia proti přesnému textu titulku a při neshodě take zopakuje,
-10. při větší časové odchylce nechá model zkusit nový take s korekcí tempa; FFmpeg `atempo` používá až jako jemnou finální korekci,
-11. sestaví českou WAV stopu,
-12. vytvoří MP4 se dvěma přepínatelnými audio stopami: **Original** a **Český dabing**.
+9. kontroluje transkript vygenerovaného audia proti přesnému textu titulku,
+10. pokud Realtime text odmítne nebo ho ani po opravě nepřečte přesně, zahodí jeho audio a automaticky vygeneruje jen tento segment přes legacy Speech TTS,
+11. při větší časové odchylce nechá model zkusit nový take s korekcí tempa; FFmpeg `atempo` používá až jako jemnou finální korekci,
+12. sestaví českou WAV stopu,
+13. vytvoří MP4 se dvěma přepínatelnými audio stopami: **Original** a **Český dabing**.
 
 FFmpeg se nestahuje ručně – aplikace používá binárku z balíčku `imageio-ffmpeg`.
 
@@ -97,10 +98,14 @@ Realtime API vrací transkript skutečně vygenerovaného audia. Dubber ho porov
 Při neshodě:
 
 1. zaloguje skutečný transkript,
-2. zopakuje stejný titulek se silnější instrukcí „verbatim“,
-3. pokud se neshoda opakuje i po posledním pokusu, audio ponechá, ale vypíše výrazné varování do logu.
+2. pokud jde o běžnou odchylku, zopakuje stejný titulek jednou se silnější instrukcí „verbatim“,
+3. pokud transkript vypadá jako odmítnutí Realtime nebo druhý pokus stále nesouhlasí, Realtime audio se **zahodí**,
+4. stejný přesný český text se vygeneruje přes nastavený legacy fallback model,
+5. v technickém reportu segmentu se uloží `tts_model_used`, `fallback_used` a `fallback_reason`.
 
-Tuto kontrolu lze v GUI vypnout.
+Výchozí fallback je `gpt-4o-mini-tts-2025-12-15`. Fallback lze v GUI vypnout; v takovém případě Dubber při odmítnutí raději skončí chybou, než aby do výsledku vložil namluvenou odmítací hlášku.
+
+Kontrolu běžných textových neshod lze v GUI vypnout. Detekce zjevného refusal audia zůstává aktivní, aby se odmítnutí nedostalo do dabingu.
 
 ## Dva režimy práce
 
