@@ -146,3 +146,54 @@ Current Czech: {segment.czech_text}
 """
         response = self.client.responses.create(model=self.text_model, input=prompt)
         return str(self._json(response.output_text).get("text") or segment.czech_text).strip()
+
+
+    def retime_czech_segment(
+        self,
+        segment: DubbingSegment,
+        *,
+        actual_seconds: float,
+        target_seconds: float,
+    ) -> str:
+        """Adapt an existing Czech dubbing line to the measured XTTS duration."""
+        current = (segment.czech_text or segment.draft_czech).strip()
+        original = (segment.draft_czech or current).strip()
+        if not current:
+            return current
+
+        target_fill = max(0.5, target_seconds * 0.92)
+        ratio = target_fill / max(0.20, actual_seconds)
+        direction = "lengthen" if ratio > 1.0 else "shorten"
+        ratio = max(0.55, min(2.10, ratio))
+
+        prompt = f"""
+You are a Czech dubbing dialogue editor. Adapt ONE existing Czech line to better match a measured speech duration.
+
+The original Czech subtitle below is the authoritative MEANING source. Preserve every material fact, command,
+relationship, grammatical person, tone and explicit terminology. Do not censor, intensify, invent events,
+add new facts, or change who does what to whom.
+
+The current XTTS rendering lasts {actual_seconds:.2f} seconds, while the source speech window is
+{target_seconds:.2f} seconds. Aim for natural spoken Czech occupying roughly 88–96% of that window.
+The current wording therefore needs to {direction}; an approximate text-length multiplier is {ratio:.2f}x.
+
+When lengthening, you MAY use natural spoken reformulation, emphasis, discourse particles, explicit subjects,
+or a natural repetition already implicit in the same statement, but never add new factual content.
+When shortening, remove redundancy and subtitle-like wording while keeping the full meaning.
+Do not use artificial filler, ellipses, spelled-out pauses, stage directions or repeated words just to consume time.
+
+Return strict JSON only:
+{{"text":"..."}}
+
+Authoritative Czech subtitle:
+{original}
+
+Current dubbing wording:
+{current}
+
+Optional English context (may be empty):
+{segment.source_text}
+"""
+        response = self.client.responses.create(model=self.text_model, input=prompt)
+        text = str(self._json(response.output_text).get("text") or current).strip()
+        return text or current
