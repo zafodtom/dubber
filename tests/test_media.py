@@ -261,14 +261,14 @@ def _write_phrase_pair(path: Path, pause_seconds: float, rate: int = 24000) -> N
         w.writeframes(bytes(frames))
 
 
-def test_source_pause_rhythm_expands_only_czech_gaps(tmp_path: Path) -> None:
+def test_source_pause_rhythm_expands_only_phrase_level_czech_gaps(tmp_path: Path) -> None:
     source_wav = tmp_path / "source_dialogue.wav"
     dub = tmp_path / "dub.wav"
     video = tmp_path / "source.mp4"
     fitted = tmp_path / "fitted.wav"
 
     _write_phrase_pair(source_wav, 0.75)
-    _write_phrase_pair(dub, 0.10)
+    _write_phrase_pair(dub, 0.18)
     subprocess.run([
         ffmpeg_exe(), "-hide_banner", "-nostdin", "-y",
         "-f", "lavfi", "-i", "color=c=black:s=160x90:d=1.75",
@@ -283,6 +283,33 @@ def test_source_pause_rhythm_expands_only_czech_gaps(tmp_path: Path) -> None:
     )
     after = wav_duration(fitted)
 
-    assert metrics["added_pause"] > 0.35
-    assert after > before + 0.35
-    assert after <= 1.80
+    assert 0.10 < metrics["added_pause"] <= 0.31
+    assert 0.10 < after - before <= 0.31
+    assert after <= 1.55
+
+
+
+def test_source_pause_rhythm_does_not_expand_micro_gaps(tmp_path: Path) -> None:
+    source_wav = tmp_path / "source_dialogue_micro.wav"
+    dub = tmp_path / "dub_micro.wav"
+    video = tmp_path / "source_micro.mp4"
+    fitted = tmp_path / "fitted_micro.wav"
+
+    _write_phrase_pair(source_wav, 0.75)
+    _write_phrase_pair(dub, 0.08)
+    subprocess.run([
+        ffmpeg_exe(), "-hide_banner", "-nostdin", "-y",
+        "-f", "lavfi", "-i", "color=c=black:s=160x90:d=1.75",
+        "-i", str(source_wav),
+        "-shortest", "-c:v", "mpeg4", "-c:a", "aac",
+        str(video),
+    ], check=True, capture_output=True, timeout=30)
+
+    before = wav_duration(dub)
+    metrics = transfer_source_pause_rhythm(
+        video, 0.0, 1.75, dub, fitted
+    )
+    after = wav_duration(fitted)
+
+    assert metrics["added_pause"] == 0.0
+    assert abs(after - before) < 0.03
