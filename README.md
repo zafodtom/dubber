@@ -16,7 +16,9 @@ Desktopová aplikace pro automatický český AI dabing videa přes OpenAI API.
 10. OpenAI refusal nebo konfigurovaná API chyba může volitelně přejít na lokální XTTS fallback,
 11. při větší časové odchylce se nejdřív preferuje přirozenější provider-level korekce; FFmpeg `atempo` je až poslední krok,
 12. sestaví českou WAV stopu,
-13. vytvoří MP4 se dvěma přepínatelnými audio stopami: **Original** a **Český dabing**.
+13. změří hlasitost originální řeči a českého dabingu ve stejných SRT oknech a český hlas automaticky dorovná,
+14. vytvoří MP4 se dvěma přepínatelnými audio stopami: **Original** a **Český dabing**,
+15. volitelně vytvoří **CZ mix**, kde se originální stopa při české řeči plynule ztlumí a přes ni se přimíchá český hlas.
 
 FFmpeg se nestahuje ručně – aplikace používá binárku z balíčku `imageio-ffmpeg`.
 
@@ -173,10 +175,18 @@ Pro vstup `video.mp4` typicky vzniknou:
   - stopa 1: **Original**,
   - stopa 2: **Český dabing** (`language=ces`),
 - `video_CZ_only.mp4` – pouze český hlas, pokud je zapnuto,
-- `video_CZ_dubbing.wav` – samostatná česká stopa,
+- `video_CZ_dubbing.wav` – samostatná česká stopa po loudness matchingu,
+- `video_CZ_mix.wav` – kombinovaný zvuk: originální pozadí + český hlas,
+- `video_CZ_mixed.mp4` – video s kombinovanou českou mix stopou, pokud je zapnuto,
 - `video_CZ_dubbing.srt` – finální český dabingový text,
 - `video_voice_instruction.txt` – globální hlasová instrukce,
 - `video_dubbing_project.json` – technický report včetně modelu a časových korekcí.
+
+## Hlasitost a kombinovaný CZ mix
+
+Po sestavení české WAV stopy Dubber vezme **stejná SRT řečová okna** z originální audio stopy a z českého dabingu. Přes FFmpeg loudnorm změří jejich integrovanou hlasitost a český hlas zesílí nebo zeslabí tak, aby odpovídal originální řeči. Volitelný offset v LU dovoluje mít CZ hlas záměrně o něco výš nebo níž.
+
+Kombinovaný výstup nepoužívá source separation. Dubber při aktivním českém hlasu přes sidechain kompresi plynule ztlumí celou originální stopu a český hlas přimíchá přes ni. Díky tomu zůstávají hudba a ruchy, ale původní anglický hlas může být v některých scénách ještě slabě slyšet. Pro úplné odstranění dialogu by byl potřeba samostatný source-separation model.
 
 ## FFmpeg mux
 
