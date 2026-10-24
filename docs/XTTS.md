@@ -109,6 +109,13 @@ The reference fingerprint is part of the TTS cache key.
 
 The scenario table has an **XTTS profil** column. Empty / `(výchozí)` uses the global selected profile. A different profile can be selected per dialogue.
 
+## Subtitle source priority
+
+- **CZ SRT only:** supported; exact Czech text and timing are authoritative.
+- **EN SRT only:** supported; OpenAI translates/rephrases to Czech while targeting most of the original speech duration.
+- **CZ + EN:** CZ remains authoritative; EN is optional semantic context.
+- **Neither:** preparation stops with an input error.
+
 ## Provider modes
 
 ### OpenAI TTS
@@ -214,7 +221,7 @@ The repetition penalty helps reduce repeated/noisy tails and abnormally long pau
 
 When **Zkrátit jen nepřirozeně dlouhé vnitřní pauzy XTTS** is enabled, Dubber shortens only silence periods longer than about 280 ms, keeping roughly 120 ms of pause. Ordinary short gaps between words are not removed. A short fade is also applied at the generated tail to soften decoder clicks/noisy endings.
 
-The subtitle interval remains a hard upper timing target, not a requirement to stretch every short line to the full subtitle duration. A naturally short sentence may therefore end before the subtitle disappears; silence fills the rest of the window.
+Dubber now treats the subtitle interval as the source speaker's target speech duration, not merely a maximum. It first adjusts provider-level pacing in either direction and then applies a small local tempo correction. For very short Czech text, post-process slowdown is capped at 0.85× to avoid unnaturally stretched speech; such segments are flagged because exact timing would require editing/lengthening the approved Czech text.
 
 ## Performance log
 
