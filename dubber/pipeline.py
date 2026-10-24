@@ -757,10 +757,27 @@ class DubberPipeline:
 
         if generate_mixed:
             self.log("Vytvářím kombinovaný mix: originální pozadí + český hlas…")
+            mixed_raw = work / "mixed_unmatched.wav"
             mixed_wav = out_dir / f"{stem}_CZ_mix.wav"
             mixed_video = out_dir / f"{stem}_CZ_mixed.mp4"
             try:
-                build_mixed_track(video, dub_track, mixed_wav, log=self.log)
+                build_mixed_track(video, dub_track, mixed_raw, log=self.log)
+                if self.loudness_match:
+                    try:
+                        self.log("Srovnávám hlasitost kombinovaného CZ mixu s originálem…")
+                        match_dub_loudness_to_original(
+                            video,
+                            mixed_raw,
+                            active,
+                            mixed_wav,
+                            offset_lu=self.loudness_offset_lu,
+                            log=self.log,
+                        )
+                    except MediaError as exc:
+                        self.log(f"Varování: srovnání hlasitosti CZ mixu selhalo: {exc}")
+                        shutil.copy2(mixed_raw, mixed_wav)
+                else:
+                    shutil.copy2(mixed_raw, mixed_wav)
                 mux_video_mixed(video, mixed_wav, mixed_video, log=self.log)
                 result["mixed_audio"] = str(mixed_wav)
                 result["mixed_video"] = str(mixed_video)
