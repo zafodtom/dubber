@@ -1,24 +1,18 @@
 # Dubber
 
-Desktopová aplikace pro automatický český AI dabing videa přes OpenAI API.
+Desktopová aplikace pro český AI dabing videa: **OpenAI pouze pro volitelný překlad EN→CZ, lokální XTTS-v2 pro veškerou hlasovou syntézu.**
 
 ## Co aplikace dělá
 
-1. načte video a anglické SRT,
-2. volitelně načte české SRT a EN/CZ transcript (`.docx` nebo `.txt`),
-3. pokud je dodané české SRT, používá **přesně jeho text i timing** a český text přes OpenAI nepřepisuje,
-4. pokud české SRT není, připraví přirozený český dabing z anglických podkladů,
-5. podle obsahu vytvoří globální instrukci pro styl hlasu,
-6. pro hlas lze zvolit **OpenAI TTS** nebo **Local XTTS-v2**,
-7. XTTS-v2 běží v odděleném lokálním prostředí a podporuje české zero-shot voice cloning z referenční WAV,
-8. každý český titulek generuje jako jeden samostatný take a ukládá drahý provider výstup do persistentní cache,
-9. OpenAI Realtime může řídit timing instrukcí; XTTS používá vlastní speed a společné lokální časové dorovnání,
-10. OpenAI refusal nebo konfigurovaná API chyba může volitelně přejít na lokální XTTS fallback,
-11. při větší časové odchylce se nejdřív preferuje přirozenější provider-level korekce; FFmpeg `atempo` je až poslední krok,
-12. sestaví českou WAV stopu,
-13. změří hlasitost originální řeči a českého dabingu ve stejných SRT oknech a český hlas automaticky dorovná,
-14. vytvoří MP4 se dvěma přepínatelnými audio stopami: **Original** a **Český dabing**,
-15. volitelně vytvoří **CZ mix**, kde se originální stopa při české řeči plynule ztlumí a přes ni se přimíchá český hlas.
+1. načte video a alespoň jedno SRT,
+2. pokud je dodané CZ SRT, použije přesně jeho text i timing a OpenAI není potřeba,
+3. pokud CZ SRT chybí, použije EN SRT a OpenAI vytvoří český dabingový překlad,
+4. hlas generuje **výhradně lokální Coqui XTTS-v2** z vybraného referenčního WAV profilu,
+5. pro každý segment zkusí až tři XTTS take a kalibruje nativní `speed` podle SRT okna,
+6. krátký hotový WAV se už uměle nezpomaluje; pokud je stále kratší, zbytek SRT okna zůstane tichý,
+7. příliš dlouhý take se po nativní kalibraci případně jemně zrychlí přes FFmpeg `atempo`,
+8. česká stopa se loudness-matchne proti originální řeči ve stejných SRT oknech,
+9. vznikne dual-audio MP4 a volitelný CZ mix s výrazně potlačeným originálem pod českým hlasem.
 
 FFmpeg se nestahuje ručně – aplikace používá binárku z balíčku `imageio-ffmpeg`.
 
@@ -26,18 +20,17 @@ FFmpeg se nestahuje ručně – aplikace používá binárku z balíčku `imagei
 
 - Windows 10/11
 - Python 3.11+ (doporučeno 3.12/3.13)
-- vlastní OpenAI API key a aktivní API billing
-- internetové připojení během přípravy textu a hlasové syntézy
+- OpenAI API key jen pokud se má překládat z EN SRT do češtiny
+- po stažení XTTS modelu lze hlasovou syntézu provozovat zcela lokálně
 
 ## Nejrychlejší spuštění
 
 1. naklonuj/stáhni repozitář,
 2. spusť `install.bat`,
 3. spusť `run.bat`,
-4. v GUI vyber vstupní soubory, výstupní složku a vlož OpenAI API key,
-5. klikni **Spustit vše automaticky**.
-
-Po přechodu ze starší verze spusť `install.bat` znovu, protože Realtime engine používá WebSocket závislost.
+4. v GUI vyber vstupní soubory, výstupní složku a XTTS hlasový profil,
+5. OpenAI API key vyplň jen při EN→CZ překladu,
+6. klikni **Spustit vše automaticky**.
 
 API key lze bezpečně uložit přes Python `keyring` do systémového úložiště. Neukládá se do repozitáře ani do `settings.json`.
 
@@ -58,18 +51,9 @@ Volitelné:
 - anglický transcript `.docx/.txt`,
 - český transcript `.docx/.txt`.
 
-## Hlasové modely
+## Hlasový engine
 
-Výchozí hlasový model:
-
-- **`gpt-realtime-2.1-mini`** – doporučený výchozí model pro dabing.
-
-Další možnosti v GUI:
-
-- `gpt-realtime-2.1` – dražší varianta pro porovnání kvality,
-- `gpt-4o-mini-tts-2025-12-15` – legacy fallback; model je deprecated.
-
-Výchozí hlas je `marin`. Pro Realtime jsou v GUI nabízeny aktuální vestavěné hlasy podporované Realtime API.
+Pro hlas se používá pouze **Local XTTS-v2**. OpenAI TTS, Realtime hlas i legacy TTS fallback byly z aplikace odstraněny.
 
 ## Logika CZ / EN titulků
 
@@ -117,26 +101,9 @@ Další režimy:
 - **Pouze model – bez FFmpeg zrychlení**: žádné `atempo`; vhodné pro porovnání čisté kvality Realtime,
 - **Přesné – těsnější finální dorovnání**: po modelových pokusech použije přísnější finální časovou korekci.
 
-## Kontrola přesnosti textu
-
-Realtime API vrací transkript skutečně vygenerovaného audia. Dubber ho porovná s českým titulkem po odstranění rozdílů v interpunkci a mezerách.
-
-Při neshodě:
-
-1. zaloguje skutečný transkript,
-2. pokud jde o běžnou odchylku, zopakuje stejný titulek jednou se silnější instrukcí „verbatim“,
-3. pokud transkript vypadá jako odmítnutí Realtime nebo druhý pokus stále nesouhlasí, Realtime audio se **zahodí**,
-4. stejný přesný český text se vygeneruje přes nastavený legacy fallback model,
-5. v technickém reportu segmentu se uloží `tts_model_used`, `fallback_used` a `fallback_reason`.
-
-Výchozí fallback je `gpt-4o-mini-tts-2025-12-15`. Fallback lze v GUI vypnout; v takovém případě Dubber při odmítnutí raději skončí chybou, než aby do výsledku vložil namluvenou odmítací hlášku.
-
-Kontrolu běžných textových neshod lze v GUI vypnout. Detekce zjevného refusal audia zůstává aktivní, aby se odmítnutí nedostalo do dabingu.
-
-
 ## Lokální XTTS-v2
 
-Dubber umí vedle OpenAI hlasu používat **Coqui XTTS-v2** lokálně:
+Dubber používá **Coqui XTTS-v2** jako jediný hlasový engine:
 
 - čeština `cs`,
 - CPU jako výchozí stabilní režim,
@@ -144,7 +111,6 @@ Dubber umí vedle OpenAI hlasu používat **Coqui XTTS-v2** lokálně:
 - více pojmenovaných hlasových profilů,
 - profil lze přiřadit i jednotlivé replice,
 - persistentní cache podle textu/modelu/profilu/reference/parametrů,
-- volitelný OpenAI → XTTS fallback,
 - průběžné ukládání projektu, přerušení dávky a regenerace vybrané repliky.
 
 XTTS je záměrně instalován do odděleného prostředí; PyTorch ani modelové váhy nejsou součástí hlavního Dubber EXE.
@@ -206,13 +172,13 @@ Výsledek:
 dist\Dubber\Dubber.exe
 ```
 
-PyInstaller přibalí `imageio-ffmpeg`, keyring backendy, WebSocket klienta a malý `xtts_worker.py`. PyTorch, `coqui-tts` a XTTS-v2 model se do EXE nebalí; instalují se odděleně z GUI.
+PyInstaller přibalí `imageio-ffmpeg`, keyring backendy a malý `xtts_worker.py`. PyTorch, `coqui-tts` a XTTS-v2 model se do EXE nebalí; instalují se odděleně z GUI.
 
 ## Soukromí a bezpečnost
 
 - API key se nikdy neposílá do GitHubu.
 - Celé video se do OpenAI neposílá.
-- Do OpenAI se posílají textové podklady a jednotlivé texty dabingových replik.
+- Do OpenAI se text posílá pouze při EN→CZ překladu. CZ-only workflow může běžet bez OpenAI.
 - Videa a výsledné zvukové soubory zůstávají lokálně.
 - Při zveřejňování výsledků dodržuj pravidla OpenAI pro informování, že hlas je AI-generovaný.
 
