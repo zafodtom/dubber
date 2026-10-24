@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
+from .media import ffmpeg_exe, wav_duration
 from .tts_cache import app_data_dir, sha256_file
 from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
 
@@ -36,6 +37,43 @@ def default_xtts_env() -> Path:
 def xtts_python(home: str | Path | None = None) -> Path:
     root = Path(home) if home else default_xtts_home()
     return root / ".venv" / "Scripts" / "python.exe"
+
+
+def prepare_reference_wav(source: str | Path, destination: str | Path) -> float:
+    """Normalize a voice reference to mono PCM 24 kHz and return its duration."""
+    src = Path(source)
+    dst = Path(destination)
+    if not src.exists():
+        raise TTSProviderError(f"Referenční WAV nebyl nalezen: {src}", kind="configuration")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [
+            ffmpeg_exe(), "-hide_banner", "-nostdin", "-y",
+            "-i", str(src),
+            "-vn", "-ac", "1", "-ar", "24000",
+            "-c:a", "pcm_s16le",
+            str(dst),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        raise TTSProviderError(
+            "Referenční WAV se nepodařilo převést do PCM 24 kHz:\n" + (proc.stderr or "")[-2500:],
+            kind="configuration",
+        )
+    duration = wav_duration(dst)
+    if duration < 3.0:
+        dst.unlink(missing_ok=True)
+        raise TTSProviderError(
+            f"Referenční hlas má pouze {duration:.1f} s. XTTS potřebuje alespoň přibližně 3 s; "
+            "pro stabilnější klon doporučuji 6–10 s čisté řeči.",
+            kind="configuration",
+        )
+    return duration
 
 
 def worker_script_path() -> Path:
@@ -160,18 +198,46 @@ class XttsManager:
             str(self.python),
         )
 
+    @staticmethod
+    def _is_python_312(command: list[str]) -> bool:
+        try:
+            probe = subprocess.run(
+                [*command, "-c", "import sys; print(str(sys.version_info.major) + '.' + str(sys.version_info.minor))"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            return probe.returncode == 0 and probe.stdout.strip() == "3.12"
+        except Exception:
+            return False
+
     def _bootstrap_python(self) -> list[str]:
+        candidates: list[list[str]] = []
         if not getattr(sys, "frozen", False) and Path(sys.executable).name.lower().startswith("python"):
-            return [sys.executable]
+            candidates.append([sys.executable])
+
         launcher = shutil.which("py")
         if launcher:
-            return [launcher, "-3.12"]
+            candidates.append([launcher, "-3.12"])
+
         python = shutil.which("python")
         if python:
-            return [python]
+            candidates.append([python])
+
+        seen: set[tuple[str, ...]] = set()
+        for command in candidates:
+            key = tuple(command)
+            if key in seen:
+                continue
+            seen.add(key)
+            if self._is_python_312(command):
+                return command
+
         raise TTSProviderError(
-            "Pro instalaci lokálního XTTS nebyl nalezen Python 3.12. "
-            "Nainstalujte Python 3.12 x64; běžné používání Dubberu ho jinak nepotřebuje.",
+            "Pro lokální XTTS nebyl nalezen Python 3.12 x64. "
+            "Nainstalujte Python 3.12; Dubber potom celé XTTS prostředí vytvoří a nastaví automaticky.",
             kind="configuration",
         )
 
