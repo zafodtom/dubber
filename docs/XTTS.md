@@ -223,6 +223,20 @@ When **Zkrátit jen nepřirozeně dlouhé vnitřní pauzy XTTS** is enabled, Dub
 
 Dubber now treats the subtitle interval as the source speaker's target speech duration, not merely a maximum. It first adjusts provider-level pacing in either direction and then applies a small local tempo correction. For very short Czech text, post-process slowdown is capped at 0.85× to avoid unnaturally stretched speech; such segments are flagged because exact timing would require editing/lengthening the approved Czech text.
 
+## Loudness matching and mixed soundtrack
+
+After all segment timing is complete, Dubber builds one clean Czech WAV and measures loudness only inside the subtitle speech windows:
+
+1. concatenate the original audio inside all active SRT windows,
+2. concatenate the Czech dub inside the same windows,
+3. measure integrated LUFS for both,
+4. apply one transparent gain correction to the full Czech track,
+5. keep a limiter below clipping.
+
+This avoids comparing the Czech voice against long silent/background-only portions of the movie.
+
+When **CZ mix** is enabled, Dubber also creates a ready-to-listen soundtrack using the original audio as the ambience/SFX bed. The original track is sidechain-ducked while Czech speech is active and restored between phrases. This preserves the original environment but does not fully remove the English voice; true dialogue removal would require source separation such as Demucs/UVR.
+
 ## Performance log
 
 Each completed dialogue logs at least:
