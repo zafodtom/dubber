@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import math
 import queue
 import re
+import struct
 import shutil
 import subprocess
 import tempfile
@@ -232,6 +234,237 @@ def polish_xtts_audio(
 def change_tempo(src: str | Path, dst: str | Path, factor: float) -> None:
     factor = max(0.5, min(100.0, factor))
     _run(["-i", str(src), "-af", f"atempo={factor:.8f}", "-c:a", "pcm_s16le", str(dst)])
+
+
+def extract_audio_window(
+    source: str | Path,
+    start: float,
+    end: float,
+    output_wav: str | Path,
+) -> None:
+    """Extract one source speech window as mono PCM 24 kHz."""
+    duration = max(0.05, float(end) - float(start))
+    _run([
+        "-ss", f"{max(0.0, float(start)):.6f}",
+        "-t", f"{duration:.6f}",
+        "-i", str(source),
+        "-vn", "-ac", "1", "-ar", "24000",
+        "-c:a", "pcm_s16le",
+        str(output_wav),
+    ])
+
+
+def _read_pcm16_mono(path: str | Path) -> tuple[int, list[int]]:
+    with wave.open(str(path), "rb") as w:
+        if w.getnchannels() != 1 or w.getsampwidth() != 2:
+            raise MediaError(f"Interní analýza očekává mono PCM16 WAV: {path}")
+        rate = w.getframerate()
+        raw = w.readframes(w.getnframes())
+    if not raw:
+        return rate, []
+    return rate, list(struct.unpack(f"<{len(raw) // 2}h", raw))
+
+
+def _write_pcm16_mono(path: str | Path, rate: int, samples: list[int]) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    clipped = [max(-32768, min(32767, int(v))) for v in samples]
+    raw = struct.pack(f"<{len(clipped)}h", *clipped) if clipped else b""
+    with wave.open(str(p), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(raw)
+
+
+def _rms_dbfs(samples: list[int]) -> float:
+    if not samples:
+        return -120.0
+    mean_square = sum(float(v) * float(v) for v in samples) / len(samples)
+    if mean_square <= 1e-9:
+        return -120.0
+    rms = math.sqrt(mean_square)
+    return 20.0 * math.log10(max(rms, 1e-9) / 32768.0)
+
+
+def _frame_levels_db(path: str | Path, frame_ms: float = 10.0) -> tuple[int, list[int], int, list[float]]:
+    rate, samples = _read_pcm16_mono(path)
+    frame = max(1, int(rate * frame_ms / 1000.0))
+    levels: list[float] = []
+    for pos in range(0, len(samples), frame):
+        levels.append(_rms_dbfs(samples[pos:pos + frame]))
+    return rate, samples, frame, levels
+
+
+def _adaptive_threshold_db(levels: list[float]) -> float:
+    useful = sorted(v for v in levels if math.isfinite(v))
+    if not useful:
+        return -45.0
+    lo = useful[max(0, min(len(useful) - 1, int(len(useful) * 0.20)))]
+    hi = useful[max(0, min(len(useful) - 1, int(len(useful) * 0.80)))]
+    threshold = lo + 0.38 * (hi - lo)
+    return max(-50.0, min(-24.0, threshold))
+
+
+def detect_pause_regions(
+    wav_path: str | Path,
+    *,
+    min_pause: float = 0.035,
+    frame_ms: float = 10.0,
+) -> list[tuple[float, float]]:
+    """Detect low-energy gaps with an adaptive threshold.
+
+    This works for clean XTTS speech and also tolerates a modest background bed
+    in the source audio by deriving the threshold from the local energy range.
+    """
+    rate, samples, frame, levels = _frame_levels_db(wav_path, frame_ms=frame_ms)
+    if not samples or not levels:
+        return []
+    threshold = _adaptive_threshold_db(levels)
+    min_frames = max(1, int(math.ceil(min_pause / (frame / rate))))
+    regions: list[tuple[float, float]] = []
+    start_i: int | None = None
+    for i, level in enumerate(levels):
+        quiet = level <= threshold
+        if quiet and start_i is None:
+            start_i = i
+        if (not quiet or i == len(levels) - 1) and start_i is not None:
+            end_i = i if not quiet else i + 1
+            if end_i - start_i >= min_frames:
+                start = start_i * frame / rate
+                end = min(len(samples) / rate, end_i * frame / rate)
+                regions.append((start, end))
+            start_i = None
+    return regions
+
+
+def _compact_active_audio(src: str | Path, dst: str | Path) -> None:
+    """Write only active frames for dialogue-level loudness comparison."""
+    rate, samples, frame, levels = _frame_levels_db(src, frame_ms=20.0)
+    if not samples or not levels:
+        shutil.copy2(src, dst)
+        return
+    threshold = _adaptive_threshold_db(levels)
+    keep: list[int] = []
+    # Keep one frame of context around active frames so consonant edges survive.
+    active = [level > threshold for level in levels]
+    padded = active[:]
+    for i, on in enumerate(active):
+        if on:
+            if i > 0:
+                padded[i - 1] = True
+            if i + 1 < len(padded):
+                padded[i + 1] = True
+    for i, on in enumerate(padded):
+        if on:
+            keep.extend(samples[i * frame:min(len(samples), (i + 1) * frame)])
+    if len(keep) < int(rate * 0.20):
+        shutil.copy2(src, dst)
+    else:
+        _write_pcm16_mono(dst, rate, keep)
+
+
+def transfer_source_pause_rhythm(
+    source: str | Path,
+    start: float,
+    end: float,
+    dub_wav: str | Path,
+    output_wav: str | Path,
+    *,
+    log: LogFn | None = None,
+) -> dict[str, float]:
+    """Expand only the local TTS pauses toward the pause profile of the source.
+
+    Spoken samples are never time-stretched. The final duration therefore grows
+    only by replacing existing low-energy gaps in the Czech take with longer
+    silences derived from the source window.
+    """
+    log = log or (lambda _: None)
+    target = max(0.05, float(end) - float(start))
+    before = wav_duration(dub_wav)
+    if before >= target * 0.97:
+        shutil.copy2(dub_wav, output_wav)
+        return {"before": before, "after": before, "source_pause": 0.0, "added_pause": 0.0}
+
+    tmp = Path(tempfile.gettempdir()) / f"dubber_rhythm_{uuid.uuid4().hex[:8]}"
+    tmp.mkdir(parents=True, exist_ok=True)
+    source_wav = tmp / "source.wav"
+    try:
+        extract_audio_window(source, start, end, source_wav)
+        source_pauses = [
+            (a, b) for a, b in detect_pause_regions(source_wav, min_pause=0.060)
+            if a > 0.03 and b < target - 0.03
+        ]
+        dub_pauses = [
+            (a, b) for a, b in detect_pause_regions(dub_wav, min_pause=0.025)
+            if a > 0.015 and b < before - 0.015
+        ]
+        source_pause_total = sum(b - a for a, b in source_pauses)
+        current_pause_total = sum(b - a for a, b in dub_pauses)
+
+        if not source_pauses or not dub_pauses or source_pause_total <= current_pause_total + 0.03:
+            shutil.copy2(dub_wav, output_wav)
+            return {
+                "before": before,
+                "after": before,
+                "source_pause": source_pause_total,
+                "added_pause": 0.0,
+            }
+
+        rate, samples = _read_pcm16_mono(dub_wav)
+        speech_total = max(0.0, before - current_pause_total)
+        # Reproduce the source pause budget, but never exceed the SRT window.
+        desired_pause_total = min(source_pause_total, max(current_pause_total, target - speech_total))
+        desired_pause_total = max(current_pause_total, desired_pause_total)
+
+        # Map source pause importance onto Czech pause positions by normalized
+        # location. This preserves Czech speech chunks while borrowing the
+        # original speaker's hesitation / phrase-break rhythm.
+        source_centers = [((a + b) * 0.5 / target, b - a) for a, b in source_pauses]
+        weights: list[float] = []
+        for a, b in dub_pauses:
+            center = (a + b) * 0.5 / max(before, 1e-6)
+            _, duration = min(source_centers, key=lambda item: abs(item[0] - center))
+            weights.append(max(0.02, duration))
+        weight_sum = sum(weights) or float(len(weights))
+
+        desired = [desired_pause_total * w / weight_sum for w in weights]
+        # Avoid one pathological multi-second hole swallowing all extra time.
+        desired = [min(1.60, max(b - a, d)) for (a, b), d in zip(dub_pauses, desired)]
+        desired_sum = sum(desired)
+        if desired_sum < desired_pause_total:
+            remaining = desired_pause_total - desired_sum
+            room = [max(0.0, 1.60 - d) for d in desired]
+            room_sum = sum(room)
+            if room_sum > 0:
+                desired = [d + remaining * r / room_sum for d, r in zip(desired, room)]
+
+        output: list[int] = []
+        cursor = 0
+        for (a, b), pause_seconds in zip(dub_pauses, desired):
+            a_i = max(cursor, min(len(samples), int(round(a * rate))))
+            b_i = max(a_i, min(len(samples), int(round(b * rate))))
+            output.extend(samples[cursor:a_i])
+            output.extend([0] * int(round(pause_seconds * rate)))
+            cursor = b_i
+        output.extend(samples[cursor:])
+        _write_pcm16_mono(output_wav, rate, output)
+
+        after = wav_duration(output_wav)
+        added = max(0.0, after - before)
+        log(
+            f"  Rytmus originálu: pauzy zdroje {source_pause_total:.2f} s | "
+            f"XTTS pauzy {current_pause_total:.2f} s | přidáno {added:.2f} s | "
+            f"výsledek {after:.2f}/{target:.2f} s"
+        )
+        return {
+            "before": before,
+            "after": after,
+            "source_pause": source_pause_total,
+            "added_pause": added,
+        }
+    finally:
+        safe_rmtree(tmp)
 
 
 
