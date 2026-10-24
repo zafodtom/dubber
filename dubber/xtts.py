@@ -451,6 +451,9 @@ class XttsSession:
                 item = self._queue.get(timeout=0.2)
             except queue.Empty:
                 continue
+            if item.get("type") == "status":
+                self.log("XTTS: " + str(item.get("message") or item.get("stage") or "pracuje…"))
+                continue
             if predicate(item):
                 return item
         raise TTSProviderError("XTTS worker překročil časový limit.", kind="runtime", retryable=True)
