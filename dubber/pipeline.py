@@ -222,17 +222,18 @@ class DubberPipeline:
                             fallback_reason = "realtime_text_mismatch"
                             break
 
-                        # In adaptive/model-only modes let the model make one extra
-                        # timing attempt before any FFmpeg correction.
+                        # A shorter take is perfectly valid dubbing: keep its natural
+                        # pace and leave the remaining subtitle window silent. Retry
+                        # only when speech is too long to fit.
                         timing_retry = (
                             self.timing_mode in {"adaptive", "model_only"}
-                            and (ratio > 1.12 or ratio < 0.72)
+                            and ratio > 1.12
                         )
                         if timing_retry and attempt + 1 < max_takes:
                             correction = self._timing_correction(duration, available)
                             self.log(
-                                f"  Model minul cíl: {duration:.2f} s / {available:.2f} s. "
-                                "Generuji nový take s korekcí přirozeného tempa…"
+                                f"  Replika je příliš dlouhá: {duration:.2f} s / {available:.2f} s. "
+                                "Generuji nový take s rychlejším přirozeným tempem…"
                             )
                             continue
                         break
