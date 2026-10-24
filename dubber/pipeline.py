@@ -34,6 +34,8 @@ class DubberPipeline:
         voice: str,
         timing_mode: str = "adaptive",
         verify_tts_text: bool = True,
+        fallback_on_mismatch: bool = True,
+        fallback_tts_model: str = "gpt-4o-mini-tts-2025-12-15",
         log: LogFn | None = None,
         progress: ProgressFn | None = None,
     ) -> None:
@@ -41,6 +43,8 @@ class DubberPipeline:
         self.voice = voice
         self.timing_mode = timing_mode
         self.verify_tts_text = verify_tts_text
+        self.fallback_on_mismatch = fallback_on_mismatch
+        self.fallback_tts_model = fallback_tts_model
         self.log = log or (lambda _: None)
         self.progress = progress or (lambda _: None)
 
@@ -132,7 +136,8 @@ class DubberPipeline:
         self.log(f"Pracovní audio: {work}")
         self.log(
             f"Hlasový engine: {self.ai.tts_model} | hlas: {self.voice} | "
-            f"časování: {self.timing_mode} | kontrola textu: {'ano' if self.verify_tts_text else 'ne'}"
+            f"časování: {self.timing_mode} | kontrola textu: {'ano' if self.verify_tts_text else 'ne'} | "
+            f"fallback: {self.fallback_tts_model if self.fallback_on_mismatch else 'vypnutý'}"
         )
 
         write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
@@ -160,9 +165,25 @@ class DubberPipeline:
                     take = None
                     duration = 0.0
 
-                    # Realtime gets up to three takes. It first composes the pace
-                    # itself; FFmpeg is deliberately not the primary timing tool.
-                    max_takes = 3 if self.ai.tts_model.startswith("gpt-realtime-") else 2
+                    seg.tts_model_used = self.ai.tts_model
+                    seg.fallback_used = False
+                    seg.fallback_reason = ""
+
+                    is_realtime = self.ai.tts_model.startswith("gpt-realtime-")
+                    fallback_speech = None
+                    if is_realtime and self.fallback_on_mismatch:
+                        fallback_speech = self.ai.legacy_speech_session(
+                            model=self.fallback_tts_model,
+                            voice=self.voice,
+                            voice_instruction=voice_instruction,
+                            log=self.log,
+                        )
+
+                    # One corrective retry is enough. If Realtime still refuses or
+                    # changes the script, discard that audio and switch this segment
+                    # to the legacy text-to-speech endpoint.
+                    max_takes = 2 if is_realtime else 2
+                    fallback_reason = ""
                     for attempt in range(max_takes):
                         take = speech.synthesize(
                             seg.czech_text,
@@ -177,24 +198,32 @@ class DubberPipeline:
                         duration = wav_duration(trimmed)
                         ratio = duration / available
 
-                        text_bad = self.verify_tts_text and take.text_match is False
+                        if is_realtime and take.refusal:
+                            self.log(
+                                f"  Realtime odmítl text. Transkript: {take.transcript[:160]!r}"
+                            )
+                            fallback_reason = "realtime_refusal"
+                            break
+
+                        text_bad = is_realtime and self.verify_tts_text and take.text_match is False
                         if text_bad:
                             self.log(
                                 f"  Realtime kontrola textu: neshoda. "
-                                f"Transkript: {take.transcript[:120]!r}"
-                            )
-                            correction = (
-                                "The previous take did not match the script exactly. "
-                                "Repeat the user input verbatim, word for word, with no additions or omissions. "
-                                + self._timing_correction(duration, available)
+                                f"Transkript: {take.transcript[:160]!r}"
                             )
                             if attempt + 1 < max_takes:
-                                self.log("  Opakuji stejný titulek kvůli přesnosti textu…")
+                                correction = (
+                                    "The previous take did not match the script exactly. "
+                                    "Repeat the user input verbatim, word for word, with no additions or omissions. "
+                                    + self._timing_correction(duration, available)
+                                )
+                                self.log("  Opakuji stejný titulek jednou kvůli přesnosti textu…")
                                 continue
+                            fallback_reason = "realtime_text_mismatch"
+                            break
 
-                        # In adaptive/model-only modes let the voice model make a
-                        # second timing attempt when the miss is material. Shorter
-                        # audio is less harmful, so retry only a large undershoot.
+                        # In adaptive/model-only modes let the model make one extra
+                        # timing attempt before any FFmpeg correction.
                         timing_retry = (
                             self.timing_mode in {"adaptive", "model_only"}
                             and (ratio > 1.12 or ratio < 0.72)
@@ -208,10 +237,35 @@ class DubberPipeline:
                             continue
                         break
 
-                    if take is not None and self.verify_tts_text and take.text_match is False:
+                    if fallback_reason:
+                        if fallback_speech is None:
+                            raise RuntimeError(
+                                f"Segment {seg.id}: Realtime nevygeneroval přesný text "
+                                f"({fallback_reason}) a legacy fallback je vypnutý."
+                            )
+
                         self.log(
-                            "  VAROVÁNÍ: ani poslední Realtime transkript se neshoduje přesně se skriptem. "
-                            "Audio ponechávám, ale segment zkontroluj."
+                            f"  Fallback: zahazuji Realtime audio a generuji stejný přesný text přes "
+                            f"{self.fallback_tts_model}…"
+                        )
+                        fallback_take = fallback_speech.synthesize(
+                            seg.czech_text,
+                            raw,
+                            target_seconds=available,
+                            local_instruction=seg.delivery,
+                            correction_instruction="",
+                            verify_text=False,
+                            segment_id=seg.id,
+                        )
+                        trim_edge_silence(raw, trimmed)
+                        duration = wav_duration(trimmed)
+                        take = fallback_take
+                        seg.tts_model_used = self.fallback_tts_model
+                        seg.fallback_used = True
+                        seg.fallback_reason = fallback_reason
+                        self.log(
+                            f"  Fallback hotov: {duration:.2f} s / cíl {available:.2f} s. "
+                            "Realtime odmítací audio nebylo použito."
                         )
 
                     final_audio = audio_dir / f"{seg.id}.wav"
@@ -251,6 +305,8 @@ class DubberPipeline:
             "tts_model": self.ai.tts_model,
             "timing_mode": self.timing_mode,
             "verify_tts_text": self.verify_tts_text,
+            "fallback_on_mismatch": self.fallback_on_mismatch,
+            "fallback_tts_model": self.fallback_tts_model,
             "voice_instruction": voice_instruction,
             "segments": [asdict(s) for s in segments],
         }
