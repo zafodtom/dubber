@@ -10,6 +10,7 @@ machine-readable protocol.
 
 import argparse
 import contextlib
+import hashlib
 import importlib.metadata
 import json
 import os
@@ -104,8 +105,9 @@ def _wav_duration(path: Path) -> float:
 def _serve(home: Path, requested_device: str) -> int:
     _emit({"type": "status", "stage": "loading", "message": "Načítám XTTS-v2 model do paměti…"})
     model_api, device = _load(home, requested_device)
-    tts_model = model_api.synthesizer.tts_model
-    embeddings: dict[str, tuple[object, object]] = {}
+    voices_dir = home / "voice_cache"
+    voices_dir.mkdir(parents=True, exist_ok=True)
+    cached_profiles: set[str] = set()
 
     _emit(
         {
@@ -150,33 +152,36 @@ def _serve(home: Path, requested_device: str) -> int:
                 raise ValueError("Chybí výstupní WAV.")
 
             started = time.perf_counter()
-            embedding_cached = profile_key in embeddings
-            if not embedding_cached:
-                with contextlib.redirect_stdout(sys.stderr):
-                    gpt_cond_latent, speaker_embedding = tts_model.get_conditioning_latents(
-                        audio_path=[str(reference)],
-                        gpt_cond_len=12,
-                        gpt_cond_chunk_len=4,
-                        max_ref_length=10,
-                    )
-                embeddings[profile_key] = (gpt_cond_latent, speaker_embedding)
+            # Use Coqui's supported Synthesizer -> XTTS.synthesize() path instead
+            # of calling the private inference() method directly. This applies
+            # the model config's tuned defaults (notably repetition penalty) and
+            # lets Coqui handle sentence splitting safely.
+            speaker_cache_id = "dubber_" + hashlib.sha256(profile_key.encode("utf-8")).hexdigest()[:20]
+            embedding_cached = speaker_cache_id in cached_profiles
 
-            gpt_cond_latent, speaker_embedding = embeddings[profile_key]
+            # Long subtitle turns are safer when split at sentence boundaries.
+            # Short single-sentence turns remain intact.
+            split_sentences = len(text) >= 120 or any(p in text for p in (". ", "! ", "? ", "… "))
+
             output.parent.mkdir(parents=True, exist_ok=True)
-            with contextlib.redirect_stdout(sys.stderr):
-                result = tts_model.inference(
-                    text=text,
-                    language="cs",
-                    gpt_cond_latent=gpt_cond_latent,
-                    speaker_embedding=speaker_embedding,
-                    speed=max(0.5, min(2.0, speed)),
-                    temperature=max(0.05, min(1.5, temperature)),
-                    top_p=max(0.1, min(1.0, top_p)),
-                    top_k=max(1, min(100, top_k)),
-                    enable_text_splitting=False,
-                )
-                model_api.synthesizer.save_wav(wav=result["wav"], path=str(output))
+            synth_kwargs = {
+                "text": text,
+                "speaker_name": speaker_cache_id,
+                "language_name": "cs",
+                "speaker_wav": None if embedding_cached else [str(reference)],
+                "split_sentences": split_sentences,
+                "voice_dir": str(voices_dir),
+                "speed": max(0.5, min(2.0, speed)),
+                "temperature": max(0.05, min(1.5, temperature)),
+                "top_p": max(0.1, min(1.0, top_p)),
+                "top_k": max(1, min(100, top_k)),
+            }
 
+            with contextlib.redirect_stdout(sys.stderr):
+                wav = model_api.synthesizer.tts(**synth_kwargs)
+                model_api.synthesizer.save_wav(wav=wav, path=str(output))
+
+            cached_profiles.add(speaker_cache_id)
             elapsed = time.perf_counter() - started
             _emit(
                 {
@@ -190,6 +195,8 @@ def _serve(home: Path, requested_device: str) -> int:
                     "model_version": MODEL_VERSION,
                     "coqui_tts": _package_version(),
                     "embedding_cached": embedding_cached,
+                    "split_sentences": split_sentences,
+                    "speaker_cache_id": speaker_cache_id,
                 }
             )
         except Exception as exc:
