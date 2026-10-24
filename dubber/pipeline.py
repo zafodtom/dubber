@@ -49,6 +49,7 @@ class DubberPipeline:
         xtts_device: str = "auto",
         xtts_default_profile: str = "",
         xtts_speed: float = 1.0,
+        max_tempo_factor: float = 1.50,
         cache_enabled: bool = True,
         force_segment_ids: set[str] | None = None,
         cancel: CancelFn | None = None,
@@ -68,6 +69,7 @@ class DubberPipeline:
         self.xtts_device = xtts_device
         self.xtts_default_profile = xtts_default_profile
         self.xtts_speed = max(0.5, min(2.0, float(xtts_speed)))
+        self.max_tempo_factor = max(1.05, min(4.0, float(max_tempo_factor)))
         self.cache_enabled = cache_enabled
         self.force_segment_ids = set(force_segment_ids or set())
         self.cancel = cancel or (lambda: False)
@@ -295,6 +297,7 @@ class DubberPipeline:
             "xtts_device": self.xtts_device,
             "xtts_default_profile": self.xtts_default_profile,
             "xtts_speed": self.xtts_speed,
+            "max_tempo_factor": self.max_tempo_factor,
             "cache_enabled": self.cache_enabled,
             "voice_instruction": voice_instruction,
             "segments": [asdict(s) for s in segments],
@@ -336,21 +339,21 @@ class DubberPipeline:
 
         try:
             with ExitStack() as stack:
-                speech = stack.enter_context(self._primary_session(voice_instruction))
                 fallback_speech = None
+                session_fallback_reason = ""
 
-                def get_fallback():
+                def enter_configured_fallback(current=None):
                     nonlocal fallback_speech
                     if fallback_speech is not None:
                         return fallback_speech
                     if not self.fallback_on_mismatch:
                         return None
                     if self.fallback_provider == "xtts":
-                        if getattr(speech, "provider_id", "") == "xtts":
+                        if current is not None and getattr(current, "provider_id", "") == "xtts":
                             return None
                         fallback_speech = stack.enter_context(self._xtts_session())
                     elif self.fallback_provider == "legacy_openai":
-                        if getattr(speech, "model_id", "") == self.fallback_tts_model:
+                        if current is not None and getattr(current, "model_id", "") == self.fallback_tts_model:
                             return None
                         fallback_speech = stack.enter_context(
                             self.ai.legacy_speech_session(
@@ -362,13 +365,32 @@ class DubberPipeline:
                         )
                     return fallback_speech
 
+                try:
+                    speech = stack.enter_context(self._primary_session(voice_instruction))
+                except TTSProviderError as exc:
+                    if self.tts_provider == "openai" and self._should_fallback_for_error(exc):
+                        self.log(
+                            f"Primární OpenAI TTS session selhala [{exc.kind}]: {exc}. "
+                            f"Přepínám celou dávku na {self.fallback_provider}."
+                        )
+                        speech = enter_configured_fallback()
+                        if speech is None:
+                            raise
+                        session_fallback_reason = f"primary_session_{exc.kind}"
+                    else:
+                        raise
+
+                def get_fallback():
+                    return enter_configured_fallback(speech)
+
                 for i, seg in enumerate(segments):
                     self._check_cancel()
                     available = self._available_seconds(segments, i)
                     seg.generation_error = ""
+                    seg.timing_warning = ""
                     seg.cache_hit = False
-                    seg.fallback_used = False
-                    seg.fallback_reason = ""
+                    seg.fallback_used = bool(session_fallback_reason)
+                    seg.fallback_reason = session_fallback_reason
                     seg.generation_seconds = 0.0
 
                     profile_label = seg.voice_profile or self.xtts_default_profile
@@ -496,6 +518,12 @@ class DubberPipeline:
                             tolerance = 1.01 if self.timing_mode == "precise" else 1.05
                             if duration > available * tolerance:
                                 post_factor = duration / available
+                                if post_factor > self.max_tempo_factor:
+                                    seg.timing_warning = (
+                                        f"Požadované finální zrychlení {post_factor:.3f}× překračuje "
+                                        f"nastavený varovný limit {self.max_tempo_factor:.2f}×."
+                                    )
+                                    self.log("  VAROVÁNÍ: " + seg.timing_warning)
                                 self.log(
                                     f"  Finální jemné dorovnání: {duration:.2f} s -> {available:.2f} s "
                                     f"(atempo {post_factor:.3f}×)"
