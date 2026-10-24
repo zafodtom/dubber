@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import tempfile
 import threading
 import traceback
@@ -772,16 +771,7 @@ class MainWindow(QMainWindow):
             self.xtts_status.setText("načítání / instalace…")
         else:
             self.progress.setRange(0, 100)
-            self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        if (
-            self._params()["tts_provider"] == "xtts"
-            or (
-                self._params()["fallback_on_mismatch"]
-                and self._params()["fallback_provider"] == "xtts"
-            )
-        ):
-            self.xtts_status.setText("načítání při prvním použití v dávce…")
+            self.progress.setValue(0)
         self._set_busy(True)
         self.tabs.setCurrentIndex(2)
         self.thread = QThread(self)
@@ -801,7 +791,18 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, "Chybí instrukce pro hlas. Nejdřív připravte scénář.")
             return
 
+        params = self._params()
+        self.progress.setRange(0, 100)
         self.progress.setValue(0)
+        if (
+            params["tts_provider"] == "xtts"
+            or (
+                params["fallback_on_mismatch"]
+                and params["fallback_provider"] == "xtts"
+            )
+        ):
+            self.xtts_status.setText("načítání při prvním použití v dávce…")
+
         self._set_busy(True)
         self.tabs.setCurrentIndex(2)
         self.thread = QThread(self)
@@ -809,7 +810,7 @@ class MainWindow(QMainWindow):
         worker_mode = "render" if mode == "regenerate" else mode
         self.worker = Worker(
             worker_mode,
-            self._params(),
+            params,
             segs,
             self.voice_instruction.toPlainText().strip(),
             force_segment_ids=force_segment_ids,
