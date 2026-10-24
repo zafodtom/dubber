@@ -13,7 +13,6 @@ if errorlevel 1 goto :error
 pyinstaller --noconfirm --clean --windowed --name Dubber ^
   --collect-all imageio_ffmpeg ^
   --collect-submodules keyring.backends ^
-  --collect-submodules websocket ^
   --add-data "dubber\xtts_worker.py;dubber" ^
   app.py
 if errorlevel 1 goto :error
