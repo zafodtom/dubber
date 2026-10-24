@@ -44,13 +44,15 @@ API key lze bezpečně uložit přes Python `keyring` do systémového úložiš
 Povinné:
 
 - video (`.mp4`, `.mkv`, `.mov`, `.avi`),
-- anglické titulky `.srt`,
-- OpenAI API key,
+- alespoň jedno SRT:
+  - **CZ SRT** – použije se přímo, EN není potřeba, nebo
+  - **EN SRT** – pokud CZ chybí, Dubber vytvoří český překlad,
+- OpenAI API key pro textovou přípravu / překlad,
 - výstupní složka.
 
 Volitelné:
 
-- české `.srt` – pokud jsou zadané, jsou autoritativním zdrojem českého textu i časování,
+- druhé SRT – pokud jsou zadané CZ i EN, **CZ je autoritativní** pro text a timing a EN slouží jen jako kontext,
 - anglický transcript `.docx/.txt`,
 - český transcript `.docx/.txt`.
 
@@ -67,6 +69,25 @@ Další možnosti v GUI:
 
 Výchozí hlas je `marin`. Pro Realtime jsou v GUI nabízeny aktuální vestavěné hlasy podporované Realtime API.
 
+## Logika CZ / EN titulků
+
+Dubber používá jednoduchou prioritu:
+
+```text
+CZ SRT existuje
+→ použít přesný CZ text + přesný CZ start/end
+→ EN SRT není povinné
+
+CZ SRT chybí, EN SRT existuje
+→ použít EN jako zdroj
+→ OpenAI vytvoří český dabingový překlad
+→ překlad se snaží využít přibližně 85–100 % původního řečového okna
+
+CZ + EN existují
+→ CZ je autoritativní
+→ EN pouze doplňkový kontext
+```
+
 ## Jak funguje nové časování
 
 Realtime model dostane ke každému titulku přímo informaci například:
@@ -78,13 +99,16 @@ Text: <přesný český titulek>
 
 Model dostane instrukci, aby přizpůsobil **přirozené tempo, kadenci a pauzy**, ale neměnil žádné slovo.
 
+Čas SRT se nyní chápe jako **cílové řečové okno**: začátek a konec titulku odpovídají začátku a konci skutečné řeči ve zdroji. Dubber si proto nepůjčuje čas z následující mezery.
+
 Výchozí režim **Adaptivní – model + jemné dorovnání** funguje takto:
 
 1. první take vznikne s cílovou délkou,
 2. při velké odchylce model dostane informaci o skutečné a cílové délce a vytvoří nový take,
 3. u českého SRT se kontroluje Realtime output transcript proti přesnému textu,
-4. pouze pokud je výsledné audio ještě o více než přibližně 5 % delší než dostupné okno, použije se jemné `atempo`,
-5. kratší audio se uměle nenatahuje; zbytek okna zůstane jako přirozená pauza.
+4. pokud je audio delší než SRT okno, Dubber jej nejdřív zkusí přirozeně zrychlit v TTS a až pak použije malé `atempo`,
+5. pokud je audio výrazně kratší než SRT okno, Dubber zkusí delší přirozené frázování / nižší nativní XTTS speed,
+6. finální zpomalení je kvůli přirozenosti omezené; pokud by přesné vyplnění vyžadovalo více než zhruba 15% post-process zpomalení, Dubber ponechá bezpečný limit a vypíše varování, že český text je pro dané okno příliš krátký.
 
 Další režimy:
 
