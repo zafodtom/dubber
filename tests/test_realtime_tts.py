@@ -135,3 +135,76 @@ def test_realtime_refusal_uses_legacy_fallback(tmp_path, monkeypatch) -> None:
     assert seg.fallback_used is True
     assert seg.fallback_reason == "realtime_refusal"
     assert seg.tts_model_used == "gpt-4o-mini-tts-2025-12-15"
+
+
+
+def test_short_take_is_not_retried_for_timing(tmp_path, monkeypatch) -> None:
+    calls = {"primary": 0}
+
+    class Primary:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def synthesize(self, text, output_wav, **kwargs):
+            calls["primary"] += 1
+            _write_silent_wav(output_wav, 3.0)
+            return SpeechTake(
+                transcript=text,
+                text_match=True,
+                refusal=False,
+            )
+
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        tts_model="gpt-realtime-2.1-mini",
+        voice="marin",
+        timing_mode="adaptive",
+        fallback_on_mismatch=True,
+    )
+    monkeypatch.setattr(pipe.ai, "speech_session", lambda **kwargs: Primary())
+    monkeypatch.setattr(
+        pipe.ai,
+        "legacy_speech_session",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("fallback must not run")),
+    )
+
+    import dubber.pipeline as pipeline_module
+    monkeypatch.setattr(
+        pipeline_module,
+        "trim_edge_silence",
+        lambda src, dst: dst.write_bytes(src.read_bytes()),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
+        "build_dub_track",
+        lambda segments, output: _write_silent_wav(output),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
+        "mux_video_dual_audio",
+        lambda video, dub, output, log=None: output.write_bytes(b"mp4"),
+    )
+
+    seg = DubbingSegment(
+        id="000",
+        start=0.0,
+        end=7.5,
+        source_text="source",
+        czech_text="Krátká přirozená replika.",
+        locked_text=True,
+    )
+
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[seg],
+        voice_instruction="Natural Czech voice.",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+    )
+
+    assert calls["primary"] == 1
+    assert seg.fallback_used is False
