@@ -13,6 +13,7 @@ from dubber.media import (
     mux_video_dual_audio,
     mux_video_mixed,
     polish_xtts_audio,
+    soften_xtts_tail,
     trim_edge_silence,
     wav_duration,
 )
@@ -210,3 +211,19 @@ def test_combined_mix_and_video_are_created(tmp_path: Path) -> None:
     )
     info = (probe.stderr or "") + "\n" + (probe.stdout or "")
     assert "Český mix" in info
+
+
+
+def test_xtts_tail_cleanup_preserves_duration(tmp_path: Path) -> None:
+    src = tmp_path / "tail_src.wav"
+    dst = tmp_path / "tail_soft.wav"
+    _write_tone(src, 1.2)
+    trim_edge_silence(src, src.with_name("tail_trimmed.wav"))
+    trimmed = src.with_name("tail_trimmed.wav")
+
+    before = wav_duration(trimmed)
+    soften_xtts_tail(trimmed, dst)
+    after = wav_duration(dst)
+
+    assert abs(after - before) < 0.03
+    assert dst.exists()
