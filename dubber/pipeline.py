@@ -378,8 +378,12 @@ class DubberPipeline:
 
                             # Calibrate XTTS itself instead of stretching finished
                             # speech. Duration is approximately inverse to speed.
+                            # Do not force slow speech below 0.90x; if the approved
+                            # Czech text is genuinely shorter, preserve naturalness.
+                            if ratio < 0.95 and not self.match_srt_duration:
+                                break
                             requested_speed = native_speed * ratio
-                            next_speed = max(0.78, min(1.30, requested_speed))
+                            next_speed = max(0.90, min(1.30, requested_speed))
                             if abs(next_speed - native_speed) < 0.025:
                                 break
 
