@@ -199,28 +199,55 @@ class XttsManager:
         )
 
     @staticmethod
-    def _is_python_312(command: list[str]) -> bool:
+    def _probe_compatible_python(command: list[str]) -> tuple[int, int, int] | None:
+        """Return (major, minor, bits) for a supported CPython, otherwise None."""
         try:
             probe = subprocess.run(
-                [*command, "-c", "import sys; print(str(sys.version_info.major) + '.' + str(sys.version_info.minor))"],
+                [
+                    *command,
+                    "-c",
+                    (
+                        "import struct,sys;"
+                        "print(f'{sys.version_info.major}.{sys.version_info.minor} "
+                        "{struct.calcsize(\"P\") * 8}')"
+                    ),
+                ],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 timeout=15,
             )
-            return probe.returncode == 0 and probe.stdout.strip() == "3.12"
+            if probe.returncode != 0:
+                return None
+            version, bits_text = probe.stdout.strip().split()
+            major_text, minor_text = version.split(".", 1)
+            major, minor, bits = int(major_text), int(minor_text), int(bits_text)
+            if major == 3 and 10 <= minor < 15 and bits == 64:
+                return major, minor, bits
         except Exception:
-            return False
+            return None
+        return None
 
     def _bootstrap_python(self) -> list[str]:
         candidates: list[list[str]] = []
-        if not getattr(sys, "frozen", False) and Path(sys.executable).name.lower().startswith("python"):
-            candidates.append([sys.executable])
 
+        # When running from source, prefer the base interpreter behind Dubber's
+        # existing venv. This avoids requiring a second Python installation.
+        if not getattr(sys, "frozen", False):
+            base = getattr(sys, "_base_executable", None)
+            if base and Path(base).exists():
+                candidates.append([str(base)])
+            if Path(sys.executable).name.lower().startswith("python"):
+                candidates.append([sys.executable])
+
+        # For the packaged EXE, or when the current interpreter is unsuitable,
+        # discover any supported 64-bit Python from the Windows launcher.
         launcher = shutil.which("py")
         if launcher:
-            candidates.append([launcher, "-3.12"])
+            for version in ("3.14", "3.13", "3.12", "3.11", "3.10"):
+                candidates.append([launcher, f"-{version}"])
+            candidates.append([launcher, "-3"])
 
         python = shutil.which("python")
         if python:
@@ -232,12 +259,19 @@ class XttsManager:
             if key in seen:
                 continue
             seen.add(key)
-            if self._is_python_312(command):
+            info = self._probe_compatible_python(command)
+            if info is not None:
+                major, minor, bits = info
+                self.log(
+                    f"XTTS: používám Python {major}.{minor} {bits}-bit: "
+                    + " ".join(command)
+                )
                 return command
 
         raise TTSProviderError(
-            "Pro lokální XTTS nebyl nalezen Python 3.12 x64. "
-            "Nainstalujte Python 3.12; Dubber potom celé XTTS prostředí vytvoří a nastaví automaticky.",
+            "Pro lokální XTTS nebyl nalezen kompatibilní 64bit Python. "
+            "coqui-tts 0.28.0 podporuje Python 3.10 až 3.14. "
+            "Nainstalujte některou z těchto verzí x64; Dubber pak XTTS prostředí vytvoří automaticky.",
             kind="configuration",
         )
 
@@ -338,7 +372,7 @@ class XttsManager:
 
         self.home.mkdir(parents=True, exist_ok=True)
         if not self.python.exists():
-            self.log("XTTS: vytvářím oddělené Python 3.12 prostředí…")
+            self.log("XTTS: vytvářím oddělené kompatibilní Python prostředí…")
             self._run_stream([*self._bootstrap_python(), "-m", "venv", str(self.home / ".venv")])
 
         self.log("XTTS: aktualizuji pip…")
