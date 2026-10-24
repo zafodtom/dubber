@@ -1,7 +1,7 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QScrollArea
 
 from dubber.gui import MainWindow
 
@@ -25,14 +25,11 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
             "speed": 1.0,
         }
     ])
+    assert isinstance(window.tabs.widget(0), QScrollArea)
     assert window.table.rowCount() == 1
     assert window.table.item(0, 4).text() == "Ahoj."
-    assert window.tts_provider.currentData() == "openai"
-    assert window.tts_model.currentText() == "gpt-realtime-2.1-mini"
-    assert window.timing_mode.currentData() == "adaptive"
-    assert window.verify_tts_text.isChecked()
-    assert window.fallback_on_mismatch.isChecked()
-    assert window.fallback_provider.currentData() == "legacy_openai"
+    assert not hasattr(window, "tts_provider")
+    assert not hasattr(window, "tts_model")
     assert window.cache_enabled.isChecked()
     assert abs(window.xtts_speed.value() - 1.08) < 0.001
     assert window.xtts_compact_pauses.isChecked()
@@ -40,7 +37,6 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
     assert window.loudness_match.isChecked()
     assert abs(window.loudness_offset_lu.value()) < 0.001
     assert window.mixed_output.isChecked()
-    assert window.fallback_tts_model.currentText() == "gpt-4o-mini-tts-2025-12-15"
     window.close()
     window.deleteLater()
     app.processEvents()
