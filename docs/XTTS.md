@@ -199,6 +199,23 @@ The project JSON is updated after each segment. If a segment fails, its diagnost
 
 A failed segment is left silent in a preview export and can be selected in the scenario table and regenerated later.
 
+## Czech dubbing quality and pacing
+
+Dubber uses a conservative XTTS dubbing preset for profiles created with older builds:
+
+- temperature: `0.65`
+- repetition penalty: `4.0`
+- length penalty: `1.0`
+- top-p: `0.80`
+- top-k: `40`
+- global dubbing speed: `1.08×`
+
+The repetition penalty helps reduce repeated/noisy tails and abnormally long pauses. Coqui documents that aggressive XTTS `speed` values can themselves create artifacts, so Dubber deliberately limits the automatic native-speed retry to about `1.25×` and uses a small FFmpeg correction only after that.
+
+When **Zkrátit jen nepřirozeně dlouhé vnitřní pauzy XTTS** is enabled, Dubber shortens only silence periods longer than about 280 ms, keeping roughly 120 ms of pause. Ordinary short gaps between words are not removed. A short fade is also applied at the generated tail to soften decoder clicks/noisy endings.
+
+The subtitle interval remains a hard upper timing target, not a requirement to stretch every short line to the full subtitle duration. A naturally short sentence may therefore end before the subtitle disappears; silence fills the rest of the window.
+
 ## Performance log
 
 Each completed dialogue logs at least:
