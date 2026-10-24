@@ -659,6 +659,14 @@ class MainWindow(QMainWindow):
                 f"Reference má {duration:.1f} s. XTTS ji může použít, ale pro stabilnější klon "
                 "doporučuji přibližně 6–10 s čisté řeči jednoho mluvčího.",
             )
+        elif duration > 12.0:
+            QMessageBox.information(
+                self,
+                APP_NAME,
+                f"Reference má {duration:.1f} s. XTTS-v2 pro conditioning využívá přibližně "
+                "prvních 10–12 s, takže delší soubor obvykle kvalitu nezlepší. "
+                "Pro nejlepší výsledek zkus také čistý 6–10s úsek bez hudby, ruchů a dalších hlasů.",
+            )
 
         self.profile_store.upsert(XttsVoiceProfile(name=name, reference_wav=str(dst)))
         self._saved_xtts_profile = name
