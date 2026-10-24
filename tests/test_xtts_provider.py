@@ -527,6 +527,8 @@ def test_timing_adaptation_regenerates_only_badly_short_segment(tmp_path, monkey
     assert calls[1] != calls[0]
     assert seg.czech_text == calls[1]
     assert 1.75 <= seg.audio_duration <= 1.90
+    exported_srt = (tmp_path / "source_CZ_dubbing.srt").read_text(encoding="utf-8-sig")
+    assert seg.czech_text in exported_srt
 
 
 def test_timing_adaptation_does_not_touch_take_already_near_target(tmp_path, monkeypatch) -> None:
