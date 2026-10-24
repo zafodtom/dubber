@@ -99,7 +99,12 @@ class RealtimeSpeechSession:
                 timeout=self.timeout_seconds,
             )
         except Exception as exc:
-            raise RuntimeError(f"Realtime TTS připojení selhalo: {exc}") from exc
+            classified = classify_openai_exception(exc)
+            raise TTSProviderError(
+                f"Realtime TTS připojení selhalo: {exc}",
+                kind=classified.kind,
+                retryable=classified.retryable,
+            ) from exc
 
         self._wait_for("session.created")
         self._send({
@@ -154,15 +159,31 @@ class RealtimeSpeechSession:
         try:
             raw = self.ws.recv()
         except websocket.WebSocketTimeoutException as exc:
-            raise RuntimeError("Realtime TTS: vypršel čas při čekání na odpověď.") from exc
+            raise TTSProviderError(
+                "Realtime TTS: vypršel čas při čekání na odpověď.",
+                kind="network",
+                retryable=True,
+            ) from exc
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", errors="replace")
         event = json.loads(raw)
         if event.get("type") == "error":
             err = event.get("error") or {}
-            raise RuntimeError(
-                "Realtime TTS API chyba: "
-                + str(err.get("message") or err.get("code") or err)
+            message = str(err.get("message") or err.get("code") or err)
+            lower = message.casefold()
+            code = str(err.get("code") or "").casefold()
+            if "quota" in lower or "billing" in lower or "insufficient_quota" in code:
+                kind, retryable = "credits", False
+            elif "rate" in lower or "rate_limit" in code:
+                kind, retryable = "rate_limit", True
+            elif "auth" in lower or "api key" in lower or "permission" in lower:
+                kind, retryable = "configuration", False
+            else:
+                kind, retryable = "runtime", False
+            raise TTSProviderError(
+                "Realtime TTS API chyba: " + message,
+                kind=kind,
+                retryable=retryable,
             )
         return event
 
@@ -172,7 +193,11 @@ class RealtimeSpeechSession:
             event = self._recv()
             if event.get("type") == event_type:
                 return event
-        raise RuntimeError(f"Realtime TTS: nedorazila událost {event_type}.")
+        raise TTSProviderError(
+            f"Realtime TTS: nedorazila událost {event_type}.",
+            kind="network",
+            retryable=True,
+        )
 
     def synthesize(
         self,
@@ -248,9 +273,17 @@ class RealtimeSpeechSession:
                     break
 
         if status != "completed":
-            raise RuntimeError(f"Realtime TTS nedokončilo segment {segment_id}; stav={status or 'timeout'}.")
+            raise TTSProviderError(
+                f"Realtime TTS nedokončilo segment {segment_id}; stav={status or 'timeout'}.",
+                kind="runtime",
+                retryable=True,
+            )
         if not audio:
-            raise RuntimeError(f"Realtime TTS nevrátilo audio pro segment {segment_id}.")
+            raise TTSProviderError(
+                f"Realtime TTS nevrátilo audio pro segment {segment_id}.",
+                kind="runtime",
+                retryable=True,
+            )
 
         if not transcript:
             transcript = "".join(transcript_parts).strip()
