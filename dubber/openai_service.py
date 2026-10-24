@@ -523,8 +523,10 @@ The English text is the meaning source; existing Czech is only a draft and may b
 Preserve tone, explicit adult terminology and intent when present. Do not sanitize or intensify it.
 Maintain continuity of person, grammatical gender, relationship, formality and recurring vocabulary across turns.
 Do NOT write subtitle-like fragments. Each output should sound like one naturally spoken turn that flows into
-its neighbours. Make each Czech turn comfortably speakable inside its provided duration at a natural pace.
-Prefer concise colloquial Czech over literal translation. Never add facts.
+its neighbours. Make each Czech turn naturally fit its provided duration. At a normal Czech speaking pace,
+aim to occupy roughly 85–100% of the provided speech window rather than finishing much too early.
+Do not pad with meaningless filler, but do not over-compress the translation just to be concise.
+Prefer colloquial Czech over literal translation. Never add facts.
 For delivery, return an empty string unless a genuinely important local change is required.
 Return strict JSON only:
 {{"segments":[{{"id":"000","text":"...","delivery":""}}]}}
