@@ -578,8 +578,9 @@ class MainWindow(QMainWindow):
                 required.append(("CZ nebo EN SRT", ""))
             if not p["cz_srt"] and p["en_srt"] and not p["api_key"]:
                 required.append(("OpenAI API key pro EN→CZ překlad", p["api_key"]))
-            if p["adapt_czech_timing"] and not p["api_key"]:
-                required.append(("OpenAI API key pro dabingovou adaptaci CZ textu", p["api_key"]))
+
+        if p["adapt_czech_timing"] and not p["api_key"]:
+            required.append(("OpenAI API key pro dabingovou adaptaci CZ textu", p["api_key"]))
 
         if mode in {"full", "render", "regenerate"}:
             required += [
