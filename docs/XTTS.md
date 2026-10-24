@@ -89,9 +89,10 @@ Choose **Přidat WAV…** and select a clean voice reference.
 
 Recommended reference:
 
-- WAV,
+- WAV input (Dubber normalizes it to mono PCM 24 kHz),
 - one speaker,
 - little/no background noise,
+- at least ~3 seconds,
 - preferably 6–10 seconds of clear speech.
 
 Dubber copies the selected reference into its XTTS data directory and stores a profile containing:
@@ -132,7 +133,9 @@ approved Czech text
 
 ## Fallback
 
-The default migration path is:
+For backward compatibility, Dubber still defaults to the existing **Legacy OpenAI TTS** fallback.
+
+To use the new local path, select **Local XTTS-v2** as the fallback provider:
 
 ```text
 OpenAI TTS
@@ -140,7 +143,7 @@ OpenAI TTS
 → Local XTTS-v2
 ```
 
-Fallback is optional.
+Fallback is optional and XTTS is never required for an unchanged OpenAI-only workflow.
 
 Dubber distinguishes provider errors into categories such as:
 
@@ -210,6 +213,8 @@ Each completed dialogue logs at least:
 - fallback reason when applicable.
 
 CPU XTTS can be much slower than real time on older CPUs. Persistent cache is therefore enabled by default.
+
+If final synchronization would require FFmpeg `atempo` above the configurable warning threshold (default **1.50×**), Dubber logs and stores a timing warning instead of silently hiding the quality risk.
 
 ## Test voice
 
