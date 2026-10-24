@@ -5,24 +5,26 @@ Desktopová aplikace pro automatický český AI dabing videa přes OpenAI API.
 ## Co aplikace dělá
 
 1. načte video a anglické SRT,
-2. volitelně použije české SRT a EN/CZ transcript (`.docx` nebo `.txt`) jako další kontext,
-3. spojí rozsekané titulky do přirozených mluvených replik,
-4. přes OpenAI Responses API připraví přirozený český dabingový text s ohledem na dostupný čas,
-5. podle obsahu automaticky vytvoří instrukci pro styl hlasu,
-6. přes OpenAI TTS vygeneruje každou repliku jako WAV,
-7. odstraní přebytečné ticho na začátku a konci,
-8. příliš dlouhou repliku nejprve nechá jazykově zkrátit; malé rozdíly dorovná změnou tempa bez změny výšky hlasu,
-9. pomocí FFmpeg sestaví českou zvukovou stopu a výsledné MP4,
-10. volitelně vytvoří také variantu pouze s českým hlasem.
+2. volitelně načte české SRT a EN/CZ transcript (`.docx` nebo `.txt`),
+3. pokud je dodané české SRT, používá **přesně jeho text i timing** a český text přes OpenAI nepřepisuje,
+4. pokud české SRT není, připraví přirozený český dabing z anglických podkladů,
+5. podle obsahu vytvoří globální instrukci pro styl hlasu,
+6. přes OpenAI Realtime API drží jednu hlasovou session pro celý render,
+7. každý český titulek generuje jako jeden souvislý hlasový take,
+8. cílovou délku titulku posílá přímo hlasovému modelu, aby tempo vytvořil přirozeně už při syntéze,
+9. kontroluje transkript vygenerovaného audia proti přesnému textu titulku a při neshodě take zopakuje,
+10. při větší časové odchylce nechá model zkusit nový take s korekcí tempa; FFmpeg `atempo` používá až jako jemnou finální korekci,
+11. sestaví českou WAV stopu,
+12. vytvoří MP4 se dvěma přepínatelnými audio stopami: **Original** a **Český dabing**.
 
-FFmpeg se nestahuje ručně – aplikace používá binárku dodanou balíčkem `imageio-ffmpeg`.
+FFmpeg se nestahuje ručně – aplikace používá binárku z balíčku `imageio-ffmpeg`.
 
 ## Požadavky
 
 - Windows 10/11
 - Python 3.11+ (doporučeno 3.12/3.13)
 - vlastní OpenAI API key a aktivní API billing
-- internetové připojení během přípravy textu a TTS
+- internetové připojení během přípravy textu a hlasové syntézy
 
 ## Nejrychlejší spuštění
 
@@ -32,7 +34,9 @@ FFmpeg se nestahuje ručně – aplikace používá binárku dodanou balíčkem 
 4. v GUI vyber vstupní soubory, výstupní složku a vlož OpenAI API key,
 5. klikni **Spustit vše automaticky**.
 
-Aplikace umí API key uložit přes Python `keyring` do systémového úložiště přihlašovacích údajů. Klíč se neukládá do repozitáře ani do `settings.json`.
+Po přechodu ze starší verze spusť `install.bat` znovu, protože Realtime engine používá WebSocket závislost.
+
+API key lze bezpečně uložit přes Python `keyring` do systémového úložiště. Neukládá se do repozitáře ani do `settings.json`.
 
 ## Vstupy
 
@@ -43,57 +47,91 @@ Povinné:
 - OpenAI API key,
 - výstupní složka.
 
-Volitelné, ale doporučené:
+Volitelné:
 
-- české `.srt` – použije se jako návrh, anglický originál zůstává významově autoritativní,
+- české `.srt` – pokud jsou zadané, jsou autoritativním zdrojem českého textu i časování,
 - anglický transcript `.docx/.txt`,
 - český transcript `.docx/.txt`.
+
+## Hlasové modely
+
+Výchozí hlasový model:
+
+- **`gpt-realtime-2.1-mini`** – doporučený výchozí model pro dabing.
+
+Další možnosti v GUI:
+
+- `gpt-realtime-2.1` – dražší varianta pro porovnání kvality,
+- `gpt-4o-mini-tts-2025-12-15` – legacy fallback; model je deprecated.
+
+Výchozí hlas je `marin`. Pro Realtime jsou v GUI nabízeny aktuální vestavěné hlasy podporované Realtime API.
+
+## Jak funguje nové časování
+
+Realtime model dostane ke každému titulku přímo informaci například:
+
+```text
+Cílová délka: přibližně 3.00 s
+Text: <přesný český titulek>
+```
+
+Model dostane instrukci, aby přizpůsobil **přirozené tempo, kadenci a pauzy**, ale neměnil žádné slovo.
+
+Výchozí režim **Adaptivní – model + jemné dorovnání** funguje takto:
+
+1. první take vznikne s cílovou délkou,
+2. při velké odchylce model dostane informaci o skutečné a cílové délce a vytvoří nový take,
+3. u českého SRT se kontroluje Realtime output transcript proti přesnému textu,
+4. pouze pokud je výsledné audio ještě o více než přibližně 5 % delší než dostupné okno, použije se jemné `atempo`,
+5. kratší audio se uměle nenatahuje; zbytek okna zůstane jako přirozená pauza.
+
+Další režimy:
+
+- **Pouze model – bez FFmpeg zrychlení**: žádné `atempo`; vhodné pro porovnání čisté kvality Realtime,
+- **Přesné – těsnější finální dorovnání**: po modelových pokusech použije přísnější finální časovou korekci.
+
+## Kontrola přesnosti textu
+
+Realtime API vrací transkript skutečně vygenerovaného audia. Dubber ho porovná s českým titulkem po odstranění rozdílů v interpunkci a mezerách.
+
+Při neshodě:
+
+1. zaloguje skutečný transkript,
+2. zopakuje stejný titulek se silnější instrukcí „verbatim“,
+3. pokud se neshoda opakuje i po posledním pokusu, audio ponechá, ale vypíše výrazné varování do logu.
+
+Tuto kontrolu lze v GUI vypnout.
 
 ## Dva režimy práce
 
 ### Automaticky
 
-**Spustit vše automaticky** provede celý proces od vstupů až po hotové MP4 bez zásahu.
+**Spustit vše automaticky** provede celý proces od vstupů až po hotové MP4.
 
 ### S kontrolou scénáře
 
 1. **Připravit texty a styl hlasu**,
 2. otevři záložku *Dabingový scénář*,
-3. případně uprav české repliky, lokální intonaci nebo globální TTS instrukci,
-4. klikni **Vytvořit hotové video**.
+3. případně uprav lokální intonaci nebo globální instrukci hlasu,
+4. pokud byl použit český SRT, jeho text je v tabulce zamčený,
+5. klikni **Vytvořit hotové video**.
 
 ## Výstupy
 
-Pro vstup `video.mp4` vzniknou typicky:
+Pro vstup `video.mp4` typicky vzniknou:
 
-- `video_CZ_dubbed.mp4` – český dabing + ztlumený původní zvuk,
-- `video_CZ_only.mp4` – pouze český hlas (pokud je zapnuto),
+- `video_CZ_dubbed.mp4` – video se dvěma audio stopami:
+  - stopa 1: **Original**,
+  - stopa 2: **Český dabing** (`language=ces`),
+- `video_CZ_only.mp4` – pouze český hlas, pokud je zapnuto,
 - `video_CZ_dubbing.wav` – samostatná česká stopa,
 - `video_CZ_dubbing.srt` – finální český dabingový text,
-- `video_voice_instruction.txt` – instrukce použité pro TTS,
-- `video_dubbing_project.json` – technický report segmentů a časových úprav.
+- `video_voice_instruction.txt` – globální hlasová instrukce,
+- `video_dubbing_project.json` – technický report včetně modelu a časových korekcí.
 
-## Výchozí OpenAI modely
+## FFmpeg mux
 
-- příprava textu: `gpt-5.6-luna` (v GUI lze změnit),
-- TTS: `gpt-4o-mini-tts`,
-- výchozí hlas: `marin`.
-
-TTS model podporuje instrukce stylu, rychlost a WAV výstup. Seznam hlasů v GUI odpovídá aktuálním vestavěným hlasům OpenAI SDK.
-
-## Časování
-
-Aplikace nevnucuje každé české větě přesný konec titulku. Pro každou repliku bere jako praktický limit začátek následující repliky, takže může využít přirozené pauzy v originále.
-
-Pokud je česká TTS replika příliš dlouhá:
-
-1. při větším přesahu se až dvakrát zkusí zkrátit český text a TTS vygenerovat znovu,
-2. zbylý menší rozdíl se dorovná FFmpeg filtrem `atempo`,
-3. kratší repliky se uměle nezpomalují.
-
-## Původní audio
-
-Výchozí nastavení ponechává původní stopu pod českým hlasem na `-22 dB`. Hodnotu lze v GUI změnit. Druhý výstup může obsahovat pouze český dabing.
+Hlavní MP4 nepřekóduje obraz: video stream se kopíruje, obě audio stopy se uloží do AAC. FFmpeg průběh je během muxování vidět živě v záložce *Průběh*.
 
 ## EXE build
 
@@ -103,21 +141,22 @@ Spusť:
 build_exe.bat
 ```
 
-Výsledek bude v:
+Výsledek:
 
 ```text
 dist\Dubber\Dubber.exe
 ```
 
-Build používá PyInstaller a přibalí `imageio-ffmpeg` i keyring backendy.
+PyInstaller přibalí `imageio-ffmpeg`, keyring backendy a WebSocket klienta pro Realtime API.
 
 ## Soukromí a bezpečnost
 
 - API key se nikdy neposílá do GitHubu.
-- Videa a generované zvuky zůstávají lokálně; do OpenAI se posílají textové podklady a jednotlivé texty pro TTS, nikoli celé video.
-- `.gitignore` ignoruje běžná média, pracovní adresáře a `.env` soubory.
-- Při zveřejňování výsledků dodržuj pravidla OpenAI pro zřetelné informování, že použitý hlas je AI-generovaný.
+- Celé video se do OpenAI neposílá.
+- Do OpenAI se posílají textové podklady a jednotlivé texty dabingových replik.
+- Videa a výsledné zvukové soubory zůstávají lokálně.
+- Při zveřejňování výsledků dodržuj pravidla OpenAI pro informování, že hlas je AI-generovaný.
 
 ## Vývoj
 
-Aktuální implementace je vyvíjena ve feature větvi. `main` se nemerguje automaticky.
+Vývoj probíhá ve feature větvi. `main` se nemerguje automaticky.
