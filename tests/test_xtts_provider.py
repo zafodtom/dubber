@@ -10,7 +10,7 @@ from dubber.openai_service import SpeechTake
 from dubber.pipeline import DubberPipeline
 from dubber.tts_cache import TTSCache
 from dubber.tts_provider import GenerationCancelled, TTSTake, TTSProviderError
-from dubber.xtts import XttsProfileStore, XttsVoiceProfile
+from dubber.xtts import XttsManager, XttsProfileStore, XttsVoiceProfile, prepare_reference_wav
 
 
 def _write_wav(path: Path, seconds: float = 0.8) -> None:
@@ -331,3 +331,71 @@ def test_voice_profiles_keep_separate_reference_hashes(tmp_path) -> None:
     profiles = store.load()
     assert set(profiles) == {"Female 1", "Male 1"}
     assert profiles["Female 1"].reference_hash() != profiles["Male 1"].reference_hash()
+
+
+
+def test_reference_wav_is_normalized_and_too_short_reference_is_rejected(tmp_path: Path) -> None:
+    short = tmp_path / "short.wav"
+    good = tmp_path / "good.wav"
+    normalized = tmp_path / "normalized.wav"
+    _write_wav(short, 1.0)
+    _write_wav(good, 3.2)
+
+    with pytest.raises(TTSProviderError):
+        prepare_reference_wav(short, tmp_path / "short_normalized.wav")
+
+    duration = prepare_reference_wav(good, normalized)
+    assert 3.0 < duration < 3.4
+    with wave.open(str(normalized), "rb") as w:
+        assert w.getnchannels() == 1
+        assert w.getframerate() == 24000
+        assert w.getsampwidth() == 2
+
+
+def test_python_bootstrap_accepts_only_python_312(monkeypatch, tmp_path: Path) -> None:
+    manager = XttsManager(tmp_path / "xtts")
+    monkeypatch.setattr(manager, "_is_python_312", lambda cmd: "-3.12" in cmd)
+    monkeypatch.setattr("dubber.xtts.shutil.which", lambda name: "py.exe" if name == "py" else None)
+    command = manager._bootstrap_python()
+    assert command == ["py.exe", "-3.12"]
+
+
+def test_openai_session_network_failure_can_fall_back_to_xtts(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    fake_xtts = _FakeXtts()
+
+    class BrokenPrimary:
+        def __enter__(self):
+            raise TTSProviderError("network down", kind="network", retryable=True)
+
+        def __exit__(self, *args):
+            return None
+
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        tts_model="gpt-realtime-2.1-mini",
+        voice="marin",
+        tts_provider="openai",
+        fallback_on_mismatch=True,
+        fallback_provider="xtts",
+        fallback_on_api_error=True,
+        xtts_default_profile="Female 1",
+        cache_enabled=False,
+    )
+    monkeypatch.setattr(pipe.ai, "speech_session", lambda **kwargs: BrokenPrimary())
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: fake_xtts)
+
+    seg = _segment("Síťový fallback.")
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[seg],
+        voice_instruction="Natural.",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+    )
+
+    assert fake_xtts.counter["calls"] == 1
+    assert seg.fallback_used is True
+    assert seg.fallback_reason == "primary_session_network"
+    assert seg.tts_model_used == "xtts-v2-2.0.3"
