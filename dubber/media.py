@@ -356,16 +356,21 @@ def build_mixed_track(
     while Czech speech is active, then restored between Czech phrases.
     """
     log = log or (lambda _: None)
-    log("MIX: zachovávám originální pozadí a při české řeči automaticky tlumím originální stopu.")
+    log(
+        "MIX: originální stopu při české řeči silně potlačuji; "
+        "mimo dabing zůstává originál v plné úrovni."
+    )
     _run_live([
         "-i", str(video),
         "-i", str(dub_wav),
         "-filter_complex",
         (
-            "[1:a:0]asplit=2[dubmix][side];"
-            "[0:a:0][side]sidechaincompress="
-            "threshold=0.015:ratio=12:attack=18:release=220:knee=2:"
-            "detection=rms:link=average[ducked];"
+            "[1:a:0]asplit=2[dubvoice][side];"
+            "[side]volume=8[sidehot];"
+            "[0:a:0][sidehot]sidechaincompress="
+            "threshold=0.0015:ratio=20:attack=5:release=650:knee=1.5:"
+            "detection=rms:link=average:level_sc=12[ducked];"
+            "[dubvoice]volume=1.18[dubmix];"
             "[ducked][dubmix]amix=inputs=2:duration=longest:normalize=0,"
             "alimiter=limit=0.891251[mix]"
         ),
