@@ -13,6 +13,7 @@ from .media import (
     MediaError,
     build_dub_track,
     change_tempo,
+    polish_xtts_audio,
     mux_video_cz_only,
     mux_video_dual_audio,
     safe_rmtree,
@@ -48,7 +49,8 @@ class DubberPipeline:
         xtts_home: str = "",
         xtts_device: str = "auto",
         xtts_default_profile: str = "",
-        xtts_speed: float = 1.0,
+        xtts_speed: float = 1.08,
+        xtts_compact_pauses: bool = True,
         max_tempo_factor: float = 1.50,
         cache_enabled: bool = True,
         force_segment_ids: set[str] | None = None,
@@ -69,6 +71,7 @@ class DubberPipeline:
         self.xtts_device = xtts_device
         self.xtts_default_profile = xtts_default_profile
         self.xtts_speed = max(0.5, min(2.0, float(xtts_speed)))
+        self.xtts_compact_pauses = bool(xtts_compact_pauses)
         self.max_tempo_factor = max(1.05, min(4.0, float(max_tempo_factor)))
         self.cache_enabled = cache_enabled
         self.force_segment_ids = set(force_segment_ids or set())
@@ -431,6 +434,17 @@ class DubberPipeline:
                                 raise
 
                             trim_edge_silence(raw, trimmed)
+                            if getattr(speech, "provider_id", "") == "xtts" and self.xtts_compact_pauses:
+                                polished = audio_dir / f"{seg.id}p.wav"
+                                before_pause = wav_duration(trimmed)
+                                polish_xtts_audio(trimmed, polished)
+                                polished.replace(trimmed)
+                                after_pause = wav_duration(trimmed)
+                                if before_pause - after_pause >= 0.08:
+                                    self.log(
+                                        f"  XTTS pauzy: {before_pause:.2f} s -> {after_pause:.2f} s "
+                                        f"(zkráceno o {before_pause - after_pause:.2f} s)"
+                                    )
                             duration = wav_duration(trimmed)
                             ratio = duration / available
 
@@ -453,7 +467,7 @@ class DubberPipeline:
                                 fallback_reason = "text_mismatch"
                                 break
 
-                            if ratio > 1.12 and attempt == 0:
+                            if ratio > 1.05 and attempt == 0:
                                 if getattr(speech, "provider_id", "") == "openai" and self.timing_mode in {"adaptive", "model_only"}:
                                     correction = self._timing_correction(duration, available)
                                     self.log(
@@ -463,7 +477,7 @@ class DubberPipeline:
                                     continue
                                 if getattr(speech, "provider_id", "") == "xtts":
                                     desired = duration / available
-                                    faster = min(1.50, native_speed * desired)
+                                    faster = min(1.25, native_speed * desired * 1.02)
                                     if faster > native_speed * 1.02:
                                         native_speed = faster
                                         self.log(
@@ -500,6 +514,17 @@ class DubberPipeline:
                                     kind="runtime",
                                 )
                             trim_edge_silence(raw, trimmed)
+                            if getattr(fallback, "provider_id", "") == "xtts" and self.xtts_compact_pauses:
+                                polished = audio_dir / f"{seg.id}fp.wav"
+                                before_pause = wav_duration(trimmed)
+                                polish_xtts_audio(trimmed, polished)
+                                polished.replace(trimmed)
+                                after_pause = wav_duration(trimmed)
+                                if before_pause - after_pause >= 0.08:
+                                    self.log(
+                                        f"  XTTS fallback pauzy: {before_pause:.2f} s -> {after_pause:.2f} s "
+                                        f"(zkráceno o {before_pause - after_pause:.2f} s)"
+                                    )
                             duration = wav_duration(trimmed)
                             seg.fallback_used = True
                             seg.fallback_reason = fallback_reason
