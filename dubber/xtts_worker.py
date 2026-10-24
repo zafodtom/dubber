@@ -149,7 +149,8 @@ def _serve(home: Path, requested_device: str) -> int:
                 raise ValueError("Chybí výstupní WAV.")
 
             started = time.perf_counter()
-            if profile_key not in embeddings:
+            embedding_cached = profile_key in embeddings
+            if not embedding_cached:
                 with contextlib.redirect_stdout(sys.stderr):
                     gpt_cond_latent, speaker_embedding = tts_model.get_conditioning_latents(
                         audio_path=str(reference),
@@ -187,7 +188,7 @@ def _serve(home: Path, requested_device: str) -> int:
                     "model": MODEL_NAME,
                     "model_version": MODEL_VERSION,
                     "coqui_tts": _package_version(),
-                    "embedding_cached": profile_key in embeddings,
+                    "embedding_cached": embedding_cached,
                 }
             )
         except Exception as exc:
