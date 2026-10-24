@@ -138,6 +138,7 @@ class Worker(QObject):
                 xtts_device=p["xtts_device"],
                 xtts_default_profile=p["xtts_profile"],
                 xtts_speed=p["xtts_speed"],
+                xtts_compact_pauses=p["xtts_compact_pauses"],
                 max_tempo_factor=p["max_tempo_factor"],
                 cache_enabled=p["cache_enabled"],
                 force_segment_ids=self.force_segment_ids,
@@ -344,7 +345,9 @@ class MainWindow(QMainWindow):
         self.xtts_speed.setRange(0.50, 1.50)
         self.xtts_speed.setSingleStep(0.05)
         self.xtts_speed.setDecimals(2)
-        self.xtts_speed.setValue(1.0)
+        self.xtts_speed.setValue(1.08)
+        self.xtts_compact_pauses = QCheckBox("Zkrátit jen nepřirozeně dlouhé vnitřní pauzy XTTS")
+        self.xtts_compact_pauses.setChecked(True)
 
         profile_wrap = QWidget()
         profile_lay = QHBoxLayout(profile_wrap)
@@ -387,7 +390,8 @@ class MainWindow(QMainWindow):
         form.addRow("XTTS stav", self.xtts_status)
         form.addRow("XTTS zařízení", self.xtts_device)
         form.addRow("XTTS hlasový profil", profile_wrap)
-        form.addRow("XTTS rychlost", self.xtts_speed)
+        form.addRow("XTTS základní tempo", self.xtts_speed)
+        form.addRow("XTTS pauzy", self.xtts_compact_pauses)
         license_wrap = QWidget()
         license_lay = QVBoxLayout(license_wrap)
         license_lay.setContentsMargins(0, 0, 0, 0)
@@ -502,7 +506,12 @@ class MainWindow(QMainWindow):
         self.xtts_home.setText(data.get("xtts_home", str(default_xtts_home())))
         device_i = self.xtts_device.findData(data.get("xtts_device", "auto"))
         self.xtts_device.setCurrentIndex(device_i if device_i >= 0 else 0)
-        self.xtts_speed.setValue(float(data.get("xtts_speed", 1.0)))
+        pacing_rev = int(data.get("xtts_pacing_rev", 0))
+        saved_xtts_speed = float(data.get("xtts_speed", 1.08))
+        if pacing_rev < 1 and abs(saved_xtts_speed - 1.0) < 0.001:
+            saved_xtts_speed = 1.08
+        self.xtts_speed.setValue(saved_xtts_speed)
+        self.xtts_compact_pauses.setChecked(bool(data.get("xtts_compact_pauses", True)))
         self._saved_xtts_profile = data.get("xtts_profile", "")
         self.cz_only.setChecked(bool(data.get("cz_only", True)))
 
@@ -535,6 +544,8 @@ class MainWindow(QMainWindow):
             "xtts_device": self.xtts_device.currentData() or "auto",
             "xtts_profile": self.xtts_profile.currentText(),
             "xtts_speed": self.xtts_speed.value(),
+            "xtts_compact_pauses": self.xtts_compact_pauses.isChecked(),
+            "xtts_pacing_rev": 1,
             "cz_only": self.cz_only.isChecked(),
         }
         settings_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -574,6 +585,7 @@ class MainWindow(QMainWindow):
             "xtts_device": self.xtts_device.currentData() or "auto",
             "xtts_profile": self.xtts_profile.currentText(),
             "xtts_speed": self.xtts_speed.value(),
+            "xtts_compact_pauses": self.xtts_compact_pauses.isChecked(),
             "xtts_accept_cpml": self.xtts_accept_cpml.isChecked(),
             "cz_only": self.cz_only.isChecked(),
         }
@@ -694,6 +706,17 @@ class MainWindow(QMainWindow):
         )
         if not ok:
             return
+        repetition_penalty, ok = QInputDialog.getDouble(
+            self, "XTTS profil", "Repetition penalty (stabilita konců/pauz):",
+            profile.repetition_penalty, 1.0, 12.0, 2
+        )
+        if not ok:
+            return
+        length_penalty, ok = QInputDialog.getDouble(
+            self, "XTTS profil", "Length penalty:", profile.length_penalty, -2.0, 2.0, 2
+        )
+        if not ok:
+            return
         top_p, ok = QInputDialog.getDouble(
             self, "XTTS profil", "Top-p:", profile.top_p, 0.10, 1.00, 2
         )
@@ -707,12 +730,15 @@ class MainWindow(QMainWindow):
 
         profile.speed = speed
         profile.temperature = temperature
+        profile.repetition_penalty = repetition_penalty
+        profile.length_penalty = length_penalty
         profile.top_p = top_p
         profile.top_k = top_k
         self.profile_store.upsert(profile)
         self._log(
             f"XTTS profil '{name}' aktualizován: speed={speed:.2f}, "
-            f"temperature={temperature:.2f}, top_p={top_p:.2f}, top_k={top_k}"
+            f"temperature={temperature:.2f}, repetition_penalty={repetition_penalty:.2f}, "
+            f"length_penalty={length_penalty:.2f}, top_p={top_p:.2f}, top_k={top_k}"
         )
 
     def _remove_xtts_profile(self) -> None:
