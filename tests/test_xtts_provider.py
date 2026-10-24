@@ -42,6 +42,19 @@ def _patch_media(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         pipeline_module,
+        "transfer_source_pause_rhythm",
+        lambda source, start, end, dub, output, log=None: (
+            Path(output).write_bytes(Path(dub).read_bytes()),
+            {
+                "before": 1.4,
+                "after": 1.4,
+                "source_pause": 0.0,
+                "added_pause": 0.0,
+            },
+        )[1],
+    )
+    monkeypatch.setattr(
+        pipeline_module,
         "build_dub_track",
         lambda segments, output: _write_wav(Path(output), 1.0),
     )
@@ -61,7 +74,7 @@ def _patch_media(monkeypatch) -> None:
     monkeypatch.setattr(
         pipeline_module,
         "build_mixed_track",
-        lambda video, dub, output, log=None: _write_wav(Path(output), 1.0),
+        lambda video, dub, segments, output, log=None: _write_wav(Path(output), 1.0),
     )
     monkeypatch.setattr(
         pipeline_module,
@@ -77,7 +90,7 @@ def _patch_media(monkeypatch) -> None:
 
 class _FakeXtts:
     provider_id = "xtts"
-    model_id = "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r3"
+    model_id = "xtts-v2-2.0.3+coqui-tts-0.28.0+dubber-inference-r4"
     device = "cpu"
 
     def __init__(self, counter: dict[str, int] | None = None):
@@ -457,7 +470,7 @@ def test_short_xtts_take_is_not_post_stretched(tmp_path, monkeypatch) -> None:
         generate_cz_only=False,
     )
 
-    assert calls["count"] == 2
+    assert calls["count"] == 1
     assert 1.35 <= seg.audio_duration <= 1.45
     assert seg.timing_warning
-    assert "umělé zpomalování" in seg.timing_warning
+    assert "lexikálně kratší" in seg.timing_warning
