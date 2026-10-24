@@ -1,6 +1,6 @@
 # Dubber
 
-Desktopová aplikace pro český AI dabing videa: **OpenAI pouze pro volitelný překlad EN→CZ, lokální XTTS-v2 pro veškerou hlasovou syntézu.**
+Desktopová aplikace pro český AI dabing videa: **OpenAI pouze pro textový překlad/adaptaci, lokální XTTS-v2 pro veškerou hlasovou syntézu.**
 
 ## Co aplikace dělá
 
@@ -181,7 +181,7 @@ PyInstaller přibalí `imageio-ffmpeg`, keyring backendy a malý `xtts_worker.py
 
 - API key se nikdy neposílá do GitHubu.
 - Celé video se do OpenAI neposílá.
-- Do OpenAI se text posílá pouze při EN→CZ překladu. CZ-only workflow může běžet bez OpenAI.
+- Do OpenAI se text posílá pouze při EN→CZ překladu nebo při výslovně zapnuté dabingové adaptaci CZ textu. Přesný CZ-only režim může běžet bez OpenAI.
 - Videa a výsledné zvukové soubory zůstávají lokálně.
 - Při zveřejňování výsledků dodržuj pravidla OpenAI pro informování, že hlas je AI-generovaný.
 
