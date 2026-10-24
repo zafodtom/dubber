@@ -134,33 +134,6 @@ approved Czech text
 → existing dual-audio MP4 mux
 ```
 
-## Fallback
-
-For backward compatibility, Dubber still defaults to the existing **Legacy OpenAI TTS** fallback.
-
-To use the new local path, select **Local XTTS-v2** as the fallback provider:
-
-```text
-OpenAI TTS
-→ refusal / configured API-generation failure
-→ Local XTTS-v2
-```
-
-Fallback is optional and XTTS is never required for an unchanged OpenAI-only workflow.
-
-Dubber distinguishes provider errors into categories such as:
-
-- `configuration`,
-- `network`,
-- `rate_limit`,
-- `credits`,
-- `runtime`,
-- `cancelled`.
-
-Configuration errors do not automatically fall back. Network/rate/quota/runtime fallback can be enabled or disabled separately.
-
-There is no retry loop between providers: one primary path and at most one configured fallback path are used for a dialogue.
-
 ## Persistent TTS cache
 
 Raw provider output is cached below:
@@ -172,13 +145,11 @@ Raw provider output is cached below:
 The cache key contains the properties that can change the generated audio, including:
 
 - exact dialogue text,
-- provider,
-- provider/model version,
-- OpenAI voice/instructions/target duration, when relevant,
+- XTTS/model + Dubber inference revision,
 - XTTS profile,
 - reference WAV SHA-256,
 - language,
-- generation speed and profile parameters.
+- native XTTS speed and profile parameters.
 
 Changing one dialogue therefore regenerates only that dialogue. A manually forced regeneration bypasses the cache for the selected segment only.
 
@@ -194,8 +165,6 @@ The project JSON is updated after each segment. If a segment fails, its diagnost
 
 - `generation_error`,
 - `tts_model_used`,
-- `fallback_used`,
-- `fallback_reason`,
 - `cache_key`,
 - `cache_hit`,
 - `generation_seconds`.
@@ -213,11 +182,11 @@ Dubber uses a conservative XTTS dubbing preset for profiles created with older b
 - top-k: `40`
 - global dubbing speed: `1.08×`
 
-The repetition penalty helps reduce repeated/noisy tails and abnormally long pauses. Coqui documents that aggressive XTTS `speed` values can themselves create artifacts, so Dubber deliberately limits the automatic native-speed retry to about `1.25×` and uses a small FFmpeg correction only after that.
+The repetition penalty helps reduce repeated/noisy tails and abnormally long pauses. Dubber calibrates the native XTTS speed iteratively, but deliberately refuses to slow below `0.90×` because stronger slowdown produced unnatural stretched Czech speech.
 
 When **Zkrátit jen nepřirozeně dlouhé vnitřní pauzy XTTS** is enabled, Dubber shortens only silence periods longer than about 280 ms, keeping roughly 120 ms of pause. Ordinary short gaps between words are not removed. A short fade is also applied at the generated tail to soften decoder clicks/noisy endings.
 
-Dubber now treats the subtitle interval as the source speaker's target speech duration, not merely a maximum. It first adjusts provider-level pacing in either direction and then applies a small local tempo correction. For very short Czech text, post-process slowdown is capped at 0.85× to avoid unnaturally stretched speech; such segments are flagged because exact timing would require editing/lengthening the approved Czech text.
+Dubber treats the subtitle interval as the source speaker's target speech duration, not merely a maximum. It first tries up to three XTTS takes with calibrated native speed. Long takes may still receive a final FFmpeg speed-up. Short takes are never post-stretched; if they remain short after the 0.90× native-speed floor, the remainder of the subtitle window stays silent and the segment is flagged.
 
 ## Loudness matching and mixed soundtrack
 
@@ -231,7 +200,7 @@ After all segment timing is complete, Dubber builds one clean Czech WAV and meas
 
 This avoids comparing the Czech voice against long silent/background-only portions of the movie.
 
-When **CZ mix** is enabled, Dubber also creates a ready-to-listen soundtrack using the original audio as the ambience/SFX bed. The original track is sidechain-ducked while Czech speech is active and restored between phrases. This preserves the original environment but does not fully remove the English voice; true dialogue removal would require source separation such as Demucs/UVR.
+When **CZ mix** is enabled, Dubber creates a ready-to-listen soundtrack using the original audio as the ambience/SFX bed. A strongly driven sidechain compressor heavily ducks the original track while Czech speech is active and restores it after the Czech phrase. This preserves the original environment but does not fully remove the English voice; true dialogue removal would require source separation such as Demucs/UVR.
 
 ## Performance log
 
@@ -239,12 +208,11 @@ Each completed dialogue logs at least:
 
 - text length,
 - target time window,
-- provider/model,
-- CPU/CUDA/cloud device,
+- XTTS model,
+- CPU/CUDA device,
 - generated WAV duration,
 - generation time,
 - cache HIT/MISS,
-- fallback reason when applicable.
 
 CPU XTTS can be much slower than real time on older CPUs. Persistent cache is therefore enabled by default.
 
