@@ -4,7 +4,7 @@ import subprocess
 import wave
 from pathlib import Path
 
-from dubber.media import change_tempo, ffmpeg_exe, mux_video_dual_audio, trim_edge_silence, wav_duration
+from dubber.media import change_tempo, ffmpeg_exe, mux_video_dual_audio, polish_xtts_audio, trim_edge_silence, wav_duration
 
 
 def _write_tone(path: Path, seconds: float = 1.0, rate: int = 24000) -> None:
@@ -109,3 +109,21 @@ def test_dual_audio_mux_has_original_and_czech_tracks(tmp_path: Path) -> None:
     info = (probe.stderr or "") + "\n" + (probe.stdout or "")
     assert info.count("Audio:") >= 2
     assert "Český dabing" in info
+
+
+
+def test_xtts_pause_polish_shortens_long_gap_but_keeps_second_phrase(tmp_path: Path) -> None:
+    src = tmp_path / "xtts_pause.wav"
+    polished = tmp_path / "xtts_pause_polished.wav"
+    _write_two_phrases_with_internal_pause(src)
+
+    trim_edge_silence(src, src.with_name("edge.wav"))
+    edge = src.with_name("edge.wav")
+    before = wav_duration(edge)
+    polish_xtts_audio(edge, polished)
+    after = wav_duration(polished)
+
+    # The 0.55 s artificial internal pause should be tightened, not removed
+    # together with the speech after it.
+    assert after < before - 0.20
+    assert after > 1.20
