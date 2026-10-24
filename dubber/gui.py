@@ -259,7 +259,7 @@ class MainWindow(QMainWindow):
         form.addRow("EN transcript (volitelný)", self.tr_en)
         form.addRow("CZ transcript (volitelný)", self.tr_cz)
         subtitle_info = QLabel(
-            "Stačí jedno SRT: pokud je zadané CZ, použije se jeho přesný text i timing a EN není potřeba. "
+            "Stačí jedno SRT: pokud je zadané CZ, použije se jeho přesný text i timing, EN ani OpenAI API nejsou potřeba. "
             "Pokud CZ chybí, použije se EN SRT a Dubber vytvoří český překlad. "
             "Když jsou zadané oba soubory, CZ má přednost a EN slouží jen jako kontext."
         )
@@ -542,10 +542,6 @@ class MainWindow(QMainWindow):
             "output_dir": self.output.text(),
             "api_key": self.api_key.text().strip(),
             "text_model": self.text_model.currentText().strip(),
-            "tts_provider": self.tts_provider.currentData() or "openai",
-            "tts_model": self.tts_model.currentText().strip(),
-            "voice": self.voice.currentText(),
-            "timing_mode": self.timing_mode.currentData() or "adaptive",
             "match_srt_duration": self.match_srt_duration.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
@@ -774,8 +770,6 @@ class MainWindow(QMainWindow):
             return "CHYBA: " + str(s["generation_error"])[:160]
         if s.get("timing_warning"):
             return "VAROVÁNÍ: " + str(s["timing_warning"])[:160]
-        if s.get("fallback_used"):
-            return "Fallback: " + str(s.get("tts_model_used") or "")
         if s.get("cache_hit"):
             return "Cache HIT"
         if s.get("audio_duration"):
@@ -861,20 +855,11 @@ class MainWindow(QMainWindow):
         if not self._validate(mode):
             return
         self._save_settings()
-        if mode in {"render", "regenerate"} and not self.voice_instruction.toPlainText().strip():
-            QMessageBox.warning(self, APP_NAME, "Chybí instrukce pro hlas. Nejdřív připravte scénář.")
-            return
 
         params = self._params()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
-        if (
-            params["tts_provider"] == "xtts"
-            or (
-                params["fallback_on_mismatch"]
-                and params["fallback_provider"] == "xtts"
-            )
-        ):
+        if mode in {"full", "render", "regenerate"}:
             self.xtts_status.setText("načítání při prvním použití v dávce…")
 
         self._set_busy(True)
