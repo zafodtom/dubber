@@ -258,7 +258,7 @@ For timing, Dubber prefers re-generating XTTS with a calibrated native speed. It
 
 Exact Czech SRT remains available as a fully local mode. When timing-aware Czech adaptation is enabled, OpenAI is used only as a text editor after the first local XTTS take has been measured.
 
-The adaptation trigger is intentionally coarse: roughly below 80% or above 120% of the SRT speech window. OpenAI receives the authoritative original Czech subtitle, current Czech wording, optional English context, measured XTTS duration, and target duration. It may reformulate, naturally expand, or shorten the line while preserving all material meaning and without inventing new facts. The adapted line is then synthesized locally again.
+The adaptation trigger now focuses on takes below roughly 80% of the SRT speech window. The original local XTTS take remains a valid candidate and an adapted wording is accepted only if its measured render is actually closer to the target. One additional text adaptation may be attempted if the first rewrite remains badly short. Overlong takes are not text-rewritten; they are handled with modest native speed and final atempo instead. OpenAI receives the authoritative original Czech subtitle, current Czech wording, optional English context, measured XTTS duration, and target duration.
 
 This is designed for subtitle translations that are semantically correct but too compressed to serve directly as a dubbing script.
 
