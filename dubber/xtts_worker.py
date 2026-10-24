@@ -153,7 +153,7 @@ def _serve(home: Path, requested_device: str) -> int:
             if not embedding_cached:
                 with contextlib.redirect_stdout(sys.stderr):
                     gpt_cond_latent, speaker_embedding = tts_model.get_conditioning_latents(
-                        audio_path=str(reference),
+                        audio_path=[str(reference)],
                         gpt_cond_len=12,
                         gpt_cond_chunk_len=4,
                         max_ref_length=10,
