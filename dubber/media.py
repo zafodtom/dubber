@@ -171,6 +171,33 @@ def trim_edge_silence(src: str | Path, dst: str | Path) -> None:
     _run(["-i", str(src), "-af", filt, "-c:a", "pcm_s16le", str(dst)])
 
 
+def polish_xtts_audio(
+    src: str | Path,
+    dst: str | Path,
+    *,
+    pause_trigger: float = 0.28,
+    pause_keep: float = 0.12,
+    threshold_db: float = -50.0,
+    tail_fade: float = 0.045,
+) -> None:
+    """Tighten pathological XTTS pauses and soften the generated tail.
+
+    Only silences longer than pause_trigger are shortened; ordinary inter-word
+    gaps remain untouched. A very short reverse/fade/reverse softens clicks or
+    low-level vocoder tails without trimming the final spoken consonant.
+    """
+    pause_trigger = max(0.18, min(1.0, float(pause_trigger)))
+    pause_keep = max(0.05, min(pause_trigger, float(pause_keep)))
+    tail_fade = max(0.01, min(0.12, float(tail_fade)))
+    filt = (
+        "silenceremove="
+        f"stop_periods=-1:stop_duration={pause_trigger:.3f}:"
+        f"stop_threshold={threshold_db:.1f}dB:stop_silence={pause_keep:.3f}:detection=rms,"
+        f"areverse,afade=t=in:d={tail_fade:.3f},areverse"
+    )
+    _run(["-i", str(src), "-af", filt, "-c:a", "pcm_s16le", str(dst)])
+
+
 def change_tempo(src: str | Path, dst: str | Path, factor: float) -> None:
     factor = max(0.5, min(100.0, factor))
     _run(["-i", str(src), "-af", f"atempo={factor:.8f}", "-c:a", "pcm_s16le", str(dst)])
