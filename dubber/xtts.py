@@ -20,7 +20,7 @@ from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
 XTTS_MODEL_NAME = "tts_models/multilingual/multi-dataset/xtts_v2"
 XTTS_MODEL_VERSION = "2.0.3"
 COQUI_TTS_VERSION = "0.28.0"
-XTTS_INFERENCE_REV = 2
+XTTS_INFERENCE_REV = 3
 MODEL_DOWNLOAD_GB = 2.1
 
 LogFn = Callable[[str], None]
@@ -91,9 +91,11 @@ class XttsVoiceProfile:
     name: str
     reference_wav: str
     speed: float = 1.0
-    temperature: float = 0.85
-    top_p: float = 0.85
-    top_k: int = 50
+    temperature: float = 0.65
+    length_penalty: float = 1.0
+    repetition_penalty: float = 4.0
+    top_p: float = 0.80
+    top_k: int = 40
 
     def reference_hash(self) -> str:
         p = Path(self.reference_wav)
@@ -105,6 +107,8 @@ class XttsVoiceProfile:
             "reference_sha256": self.reference_hash(),
             "speed": round(float(self.speed), 4),
             "temperature": round(float(self.temperature), 4),
+            "length_penalty": round(float(self.length_penalty), 4),
+            "repetition_penalty": round(float(self.repetition_penalty), 4),
             "top_p": round(float(self.top_p), 4),
             "top_k": int(self.top_k),
         }
@@ -123,12 +127,25 @@ class XttsProfileStore:
         except Exception:
             return {}
         result: dict[str, XttsVoiceProfile] = {}
+        migrated = False
         for item in raw.get("profiles", []):
             try:
-                profile = XttsVoiceProfile(**item)
+                data = dict(item)
+                # Profiles created before inference revision 3 used exploratory
+                # sampling defaults that were less stable for Czech dubbing.
+                if "repetition_penalty" not in data:
+                    data["temperature"] = 0.65
+                    data["length_penalty"] = 1.0
+                    data["repetition_penalty"] = 4.0
+                    data["top_p"] = 0.80
+                    data["top_k"] = 40
+                    migrated = True
+                profile = XttsVoiceProfile(**data)
                 result[profile.name] = profile
             except Exception:
                 continue
+        if migrated:
+            self.save(result)
         return result
 
     def save(self, profiles: dict[str, XttsVoiceProfile]) -> None:
@@ -616,6 +633,8 @@ class XttsSession:
             "profile_key": f"{profile.name}:{profile_hash}",
             "speed": combined_speed,
             "temperature": profile.temperature,
+            "length_penalty": profile.length_penalty,
+            "repetition_penalty": profile.repetition_penalty,
             "top_p": profile.top_p,
             "top_k": profile.top_k,
         }
