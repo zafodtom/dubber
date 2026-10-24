@@ -30,3 +30,6 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
     assert window.timing_mode.currentData() == "adaptive"
     assert window.verify_tts_text.isChecked()
     window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
