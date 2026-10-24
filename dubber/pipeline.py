@@ -51,6 +51,7 @@ class DubberPipeline:
         xtts_default_profile: str = "",
         xtts_speed: float = 1.08,
         xtts_compact_pauses: bool = True,
+        match_srt_duration: bool = True,
         max_tempo_factor: float = 1.50,
         cache_enabled: bool = True,
         force_segment_ids: set[str] | None = None,
@@ -72,6 +73,7 @@ class DubberPipeline:
         self.xtts_default_profile = xtts_default_profile
         self.xtts_speed = max(0.5, min(2.0, float(xtts_speed)))
         self.xtts_compact_pauses = bool(xtts_compact_pauses)
+        self.match_srt_duration = bool(match_srt_duration)
         self.max_tempo_factor = max(1.05, min(4.0, float(max_tempo_factor)))
         self.cache_enabled = cache_enabled
         self.force_segment_ids = set(force_segment_ids or set())
@@ -89,18 +91,34 @@ class DubberPipeline:
         transcript_cz_path: str | None,
     ) -> tuple[list[DubbingSegment], str]:
         self.progress(2)
-        en = parse_srt(en_srt)
-        if not en:
-            raise ValueError("Anglické SRT neobsahuje žádné čitelné titulky.")
-
+        en = parse_srt(en_srt) if en_srt else []
         cz = parse_srt(cz_srt) if cz_srt else []
-        exact_czech = bool(cz)
-        if exact_czech:
-            self.log("České SRT nalezeno – používám přesný český text a jeho časování bez přepisování.")
+
+        if cz:
+            exact_czech = True
+            if en:
+                self.log(
+                    "České SRT nalezeno – používám přesný český text a jeho časování. "
+                    "Anglické SRT slouží jen jako volitelný kontext."
+                )
+            else:
+                self.log(
+                    "České SRT nalezeno bez EN SRT – používám české SRT jako jediný "
+                    "autoritativní podklad pro text i časování."
+                )
             segments = build_exact_czech_segments(cz, en)
-        else:
-            self.log("České SRT není zadáno – seskupuji anglické titulky pro automatický překlad…")
+        elif en:
+            exact_czech = False
+            self.log(
+                "České SRT není zadáno – používám anglické SRT jako zdroj a vytvářím "
+                "časově přizpůsobený český překlad."
+            )
             segments = build_groups(en)
+        else:
+            raise ValueError(
+                "Zadejte alespoň jedno SRT: české SRT pro přímý dabing, "
+                "nebo anglické SRT pro automatický překlad do češtiny."
+            )
 
         transcript_en = read_transcript(transcript_en_path)
         transcript_cz = read_transcript(transcript_cz_path)
@@ -122,16 +140,11 @@ class DubberPipeline:
 
     @staticmethod
     def _available_seconds(segments: list[DubbingSegment], index: int) -> float:
+        # Subtitle timing is treated as the real speech window. Do not borrow
+        # time from the following gap; that would shift dubbing away from the
+        # source speaker's actual start/end.
         seg = segments[index]
-        next_start = segments[index + 1].start if index + 1 < len(segments) else None
-        own_window = max(0.45, seg.end - seg.start)
-
-        if seg.locked_text:
-            extra_gap = 0.12 if next_start is None else min(0.20, max(0.0, next_start - seg.end))
-            return max(0.45, own_window + extra_gap - 0.03)
-
-        hard_end = next_start if next_start is not None else seg.end + 0.70
-        return max(0.45, hard_end - seg.start - 0.05)
+        return max(0.45, seg.end - seg.start)
 
     @staticmethod
     def _timing_correction(duration: float, target: float) -> str:
@@ -467,24 +480,51 @@ class DubberPipeline:
                                 fallback_reason = "text_mismatch"
                                 break
 
-                            if ratio > 1.05 and attempt == 0:
-                                if getattr(speech, "provider_id", "") == "openai" and self.timing_mode in {"adaptive", "model_only"}:
-                                    correction = self._timing_correction(duration, available)
-                                    self.log(
-                                        f"  Replika je příliš dlouhá: {duration:.2f} s / {available:.2f} s. "
-                                        "Generuji nový take s rychlejším přirozeným tempem…"
-                                    )
-                                    continue
-                                if getattr(speech, "provider_id", "") == "xtts":
-                                    desired = duration / available
-                                    faster = min(1.25, native_speed * desired * 1.02)
-                                    if faster > native_speed * 1.02:
-                                        native_speed = faster
+                            if attempt == 0:
+                                provider = getattr(speech, "provider_id", "")
+                                if ratio > 1.05:
+                                    if provider == "openai" and self.timing_mode in {"adaptive", "model_only"}:
+                                        correction = self._timing_correction(duration, available)
                                         self.log(
-                                            f"  XTTS replika je dlouhá: {duration:.2f} s / {available:.2f} s. "
-                                            f"Opakuji s nativní rychlostí {native_speed:.2f}×…"
+                                            f"  Replika je příliš dlouhá: {duration:.2f} s / {available:.2f} s. "
+                                            "Generuji nový take s rychlejším přirozeným tempem…"
                                         )
                                         continue
+                                    if provider == "xtts":
+                                        desired = duration / available
+                                        faster = min(1.25, native_speed * desired * 1.02)
+                                        if faster > native_speed * 1.02:
+                                            native_speed = faster
+                                            self.log(
+                                                f"  XTTS replika je dlouhá: {duration:.2f} s / {available:.2f} s. "
+                                                f"Opakuji s nativní rychlostí {native_speed:.2f}×…"
+                                            )
+                                            continue
+                                elif self.match_srt_duration and ratio < 0.90:
+                                    if provider == "openai" and self.timing_mode in {"adaptive", "model_only"}:
+                                        correction = self._timing_correction(duration, available)
+                                        self.log(
+                                            f"  Replika je kratší než řečové okno: {duration:.2f} s / {available:.2f} s. "
+                                            "Generuji nový take s přirozeně delším frázováním…"
+                                        )
+                                        continue
+                                    if provider == "xtts":
+                                        desired_speed = native_speed * (duration / available) * 0.99
+                                        slower = max(0.85, desired_speed)
+                                        if slower < native_speed * 0.98:
+                                            if desired_speed < 0.85:
+                                                self.log(
+                                                    f"  XTTS text je výrazně kratší než SRT okno; "
+                                                    f"požadovaná nativní rychlost by byla {desired_speed:.2f}×. "
+                                                    "Omezuji zpomalení na 0.85× kvůli přirozenosti."
+                                                )
+                                            else:
+                                                self.log(
+                                                    f"  XTTS replika je krátká: {duration:.2f} s / {available:.2f} s. "
+                                                    f"Opakuji s nativní rychlostí {slower:.2f}×…"
+                                                )
+                                            native_speed = slower
+                                            continue
                             break
 
                         if fallback_reason:
@@ -535,14 +575,20 @@ class DubberPipeline:
                         post_factor = 1.0
                         if self.timing_mode == "model_only":
                             final_audio.write_bytes(trimmed.read_bytes())
-                            if duration > available:
+                            delta = duration - available
+                            if abs(delta) > 0.05:
                                 self.log(
-                                    f"  Pouze model: audio je o {duration - available:.2f} s delší než okno."
+                                    f"  Pouze model: audio {duration:.2f} s vs SRT {available:.2f} s "
+                                    f"(rozdíl {delta:+.2f} s)."
                                 )
                         else:
-                            tolerance = 1.01 if self.timing_mode == "precise" else 1.05
-                            if duration > available * tolerance:
-                                post_factor = duration / available
+                            tolerance = 0.01 if self.timing_mode == "precise" else 0.05
+                            ratio = duration / available
+                            needs_faster = ratio > 1.0 + tolerance
+                            needs_slower = self.match_srt_duration and ratio < 1.0 - tolerance
+
+                            if needs_faster:
+                                post_factor = ratio
                                 if post_factor > self.max_tempo_factor:
                                     seg.timing_warning = (
                                         f"Požadované finální zrychlení {post_factor:.3f}× překračuje "
@@ -550,10 +596,28 @@ class DubberPipeline:
                                     )
                                     self.log("  VAROVÁNÍ: " + seg.timing_warning)
                                 self.log(
-                                    f"  Finální jemné dorovnání: {duration:.2f} s -> {available:.2f} s "
+                                    f"  Finální dorovnání na SRT: {duration:.2f} s -> {available:.2f} s "
                                     f"(atempo {post_factor:.3f}×)"
                                 )
                                 change_tempo(trimmed, final_audio, post_factor)
+                            elif needs_slower:
+                                requested = ratio
+                                safe_factor = max(0.85, requested)
+                                if requested < 0.85:
+                                    seg.timing_warning = (
+                                        f"Česká replika je příliš krátká pro přirozené vyplnění SRT: "
+                                        f"{duration:.2f} s vs {available:.2f} s. "
+                                        f"Požadované zpomalení by bylo atempo {requested:.3f}×; "
+                                        "omezeno na 0.85×."
+                                    )
+                                    self.log("  VAROVÁNÍ: " + seg.timing_warning)
+                                post_factor = safe_factor
+                                target_after = duration / safe_factor
+                                self.log(
+                                    f"  Finální dorovnání délky řeči: {duration:.2f} s -> "
+                                    f"{target_after:.2f} s (SRT {available:.2f} s, atempo {safe_factor:.3f}×)"
+                                )
+                                change_tempo(trimmed, final_audio, safe_factor)
                             else:
                                 final_audio.write_bytes(trimmed.read_bytes())
 
