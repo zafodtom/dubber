@@ -474,3 +474,87 @@ def test_short_xtts_take_is_not_post_stretched(tmp_path, monkeypatch) -> None:
     assert 1.35 <= seg.audio_duration <= 1.45
     assert seg.timing_warning
     assert "lexikálně kratší" in seg.timing_warning
+
+
+
+def test_timing_adaptation_regenerates_only_badly_short_segment(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    calls: list[str] = []
+
+    class AdaptiveXtts(_FakeXtts):
+        def synthesize(self, text, output_wav, **kwargs):
+            calls.append(text)
+            seconds = 1.0 if text == "Krátká replika." else 1.82
+            _write_wav(Path(output_wav), seconds)
+            return TTSTake(
+                text_match=True,
+                refusal=False,
+                provider_id="xtts",
+                model_id=self.model_id,
+                device="cpu",
+                generation_seconds=0.1,
+            )
+
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        xtts_default_profile="Female 1",
+        adapt_czech_timing=True,
+        cache_enabled=False,
+    )
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: AdaptiveXtts())
+    monkeypatch.setattr(
+        pipe.ai,
+        "retime_czech_segment",
+        lambda seg, actual_seconds, target_seconds: (
+            "Krátká replika, která je přirozeně rozvedená pro delší řečové okno."
+        ),
+    )
+
+    seg = _segment("Krátká replika.")
+    seg.draft_czech = "Krátká replika."
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[seg],
+        voice_instruction="",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+        generate_mixed=False,
+    )
+
+    assert len(calls) == 2
+    assert calls[0] == "Krátká replika."
+    assert calls[1] != calls[0]
+    assert seg.czech_text == calls[1]
+    assert 1.75 <= seg.audio_duration <= 1.90
+
+
+def test_timing_adaptation_does_not_touch_take_already_near_target(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    fake = _FakeXtts()
+
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        xtts_default_profile="Female 1",
+        adapt_czech_timing=True,
+        cache_enabled=False,
+    )
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: fake)
+    monkeypatch.setattr(
+        pipe.ai,
+        "retime_czech_segment",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("adaptace se neměla volat")),
+    )
+
+    seg = _segment("Už dobře dlouhá replika.")
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[seg],
+        voice_instruction="",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+        generate_mixed=False,
+    )
+
+    assert seg.czech_text == "Už dobře dlouhá replika."
