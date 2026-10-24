@@ -247,9 +247,8 @@ class RealtimeSpeechSession:
         match: bool | None = None
         refusal = False
         if transcript:
-            refusal = looks_like_refusal(transcript)
-        if verify_text and transcript:
             match = spoken_text_matches(text, transcript)
+            refusal = looks_like_refusal(transcript)
 
         return SpeechTake(transcript=transcript, text_match=match, refusal=refusal)
 
