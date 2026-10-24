@@ -29,6 +29,7 @@ from .xtts import (
     XttsSession,
     XttsVoiceProfile,
     default_xtts_home,
+    prepare_reference_wav,
 )
 
 APP_NAME = "Dubber"
@@ -620,13 +621,28 @@ class MainWindow(QMainWindow):
         voice_dir = Path(self.xtts_home.text() or default_xtts_home()) / "voices"
         voice_dir.mkdir(parents=True, exist_ok=True)
         dst = voice_dir / f"{safe}.wav"
-        shutil.copy2(path, dst)
+
+        try:
+            duration = prepare_reference_wav(path, dst)
+        except Exception as exc:
+            QMessageBox.critical(self, APP_NAME, f"Referenční hlas nelze použít:\n\n{exc}")
+            return
+
+        if duration < 6.0:
+            QMessageBox.warning(
+                self,
+                APP_NAME,
+                f"Reference má {duration:.1f} s. XTTS ji může použít, ale pro stabilnější klon "
+                "doporučuji přibližně 6–10 s čisté řeči jednoho mluvčího.",
+            )
 
         self.profile_store.upsert(XttsVoiceProfile(name=name, reference_wav=str(dst)))
         self._saved_xtts_profile = name
         self._refresh_profiles()
         self.xtts_profile.setCurrentText(name)
-        self._log(f"XTTS profil '{name}' uložen: {dst}")
+        self._log(
+            f"XTTS profil '{name}' uložen: {dst} | reference {duration:.2f} s | mono PCM 24 kHz"
+        )
 
     def _remove_xtts_profile(self) -> None:
         name = self.xtts_profile.currentText()
@@ -751,7 +767,21 @@ class MainWindow(QMainWindow):
         if self.thread and self.thread.isRunning():
             return
         self._save_settings()
+        if mode == "xtts_install":
+            self.progress.setRange(0, 0)
+            self.xtts_status.setText("načítání / instalace…")
+        else:
+            self.progress.setRange(0, 100)
+            self.progress.setRange(0, 100)
         self.progress.setValue(0)
+        if (
+            self._params()["tts_provider"] == "xtts"
+            or (
+                self._params()["fallback_on_mismatch"]
+                and self._params()["fallback_provider"] == "xtts"
+            )
+        ):
+            self.xtts_status.setText("načítání při prvním použití v dávce…")
         self._set_busy(True)
         self.tabs.setCurrentIndex(2)
         self.thread = QThread(self)
@@ -858,6 +888,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _thread_done(self) -> None:
+        self.progress.setRange(0, 100)
         self._set_busy(False)
         self.worker = None
         self.thread = None
