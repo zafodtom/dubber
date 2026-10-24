@@ -81,7 +81,7 @@ The managed installer:
 5. loads the model once to verify it,
 6. writes `model_ready.json`.
 
-A local Python 3.12 installation is currently required for the one-time creation of the XTTS environment. Normal Dubber operation does not otherwise depend on system Python.
+A local **Python 3.12 x64** installation is currently required for the XTTS virtual environment and must remain installed while local XTTS is used. The main Dubber EXE itself does not depend on system Python. All venv/package/model commands are still launched from the GUI; ordinary use does not require running them manually.
 
 ## Voice profiles
 
