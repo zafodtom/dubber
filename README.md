@@ -40,10 +40,12 @@ Povinné:
 
 - video (`.mp4`, `.mkv`, `.mov`, `.avi`),
 - alespoň jedno SRT:
-  - **CZ SRT** – použije se přímo, EN není potřeba, nebo
-  - **EN SRT** – pokud CZ chybí, Dubber vytvoří český překlad,
-- OpenAI API key pro textovou přípravu / překlad,
+  - **CZ SRT** – použije se přímo; EN ani OpenAI API key nejsou potřeba, nebo
+  - **EN SRT** – pokud CZ chybí, Dubber vytvoří český překlad přes OpenAI,
+- XTTS hlasový profil,
 - výstupní složka.
+
+OpenAI API key je povinný pouze při EN→CZ překladu.
 
 Volitelné:
 
@@ -74,32 +76,21 @@ CZ + EN existují
 → EN pouze doplňkový kontext
 ```
 
-## Jak funguje nové časování
+## Jak funguje časování
 
-Realtime model dostane ke každému titulku přímo informaci například:
+Čas SRT se chápe jako cílové řečové okno zdrojového mluvčího.
 
-```text
-Cílová délka: přibližně 3.00 s
-Text: <přesný český titulek>
-```
+Pro každý segment Dubber:
 
-Model dostane instrukci, aby přizpůsobil **přirozené tempo, kadenci a pauzy**, ale neměnil žádné slovo.
+1. vygeneruje XTTS take s výchozím nativním `speed`,
+2. změří skutečnou délku WAV,
+3. pokud je od cíle více než přibližně 5 %, zkusí další XTTS take s přepočteným nativním `speed`,
+4. může udělat až tři pokusy a vybere take s nejmenší časovou odchylkou,
+5. nativní zpomalení je omezené na **0.90×**, aby se řeč nezačala nepřirozeně táhnout,
+6. pokud je výsledný take stále příliš dlouhý, použije se nakonec FFmpeg `atempo` pro zrychlení,
+7. pokud je stále příliš krátký, **hotový WAV se už uměle nezpomaluje**; zbytek SRT okna zůstane tichý a segment dostane varování.
 
-Čas SRT se nyní chápe jako **cílové řečové okno**: začátek a konec titulku odpovídají začátku a konci skutečné řeči ve zdroji. Dubber si proto nepůjčuje čas z následující mezery.
-
-Výchozí režim **Adaptivní – model + jemné dorovnání** funguje takto:
-
-1. první take vznikne s cílovou délkou,
-2. při velké odchylce model dostane informaci o skutečné a cílové délce a vytvoří nový take,
-3. u českého SRT se kontroluje Realtime output transcript proti přesnému textu,
-4. pokud je audio delší než SRT okno, Dubber jej nejdřív zkusí přirozeně zrychlit v TTS a až pak použije malé `atempo`,
-5. pokud je audio výrazně kratší než SRT okno, Dubber zkusí delší přirozené frázování / nižší nativní XTTS speed,
-6. finální zpomalení je kvůli přirozenosti omezené; pokud by přesné vyplnění vyžadovalo více než zhruba 15% post-process zpomalení, Dubber ponechá bezpečný limit a vypíše varování, že český text je pro dané okno příliš krátký.
-
-Další režimy:
-
-- **Pouze model – bez FFmpeg zrychlení**: žádné `atempo`; vhodné pro porovnání čisté kvality Realtime,
-- **Přesné – těsnější finální dorovnání**: po modelových pokusech použije přísnější finální časovou korekci.
+Tím se preferuje přirozená čeština před mechanickým vyplněním každého milisekundového intervalu.
 
 ## Lokální XTTS-v2
 
@@ -152,7 +143,7 @@ Pro vstup `video.mp4` typicky vzniknou:
 
 Po sestavení české WAV stopy Dubber vezme **stejná SRT řečová okna** z originální audio stopy a z českého dabingu. Přes FFmpeg loudnorm změří jejich integrovanou hlasitost a český hlas zesílí nebo zeslabí tak, aby odpovídal originální řeči. Volitelný offset v LU dovoluje mít CZ hlas záměrně o něco výš nebo níž.
 
-Kombinovaný výstup nepoužívá source separation. Dubber při aktivním českém hlasu přes sidechain kompresi plynule ztlumí celou originální stopu a český hlas přimíchá přes ni. Díky tomu zůstávají hudba a ruchy, ale původní anglický hlas může být v některých scénách ještě slabě slyšet. Pro úplné odstranění dialogu by byl potřeba samostatný source-separation model.
+Kombinovaný výstup nepoužívá source separation. Dubber používá český hlas jako silný sidechain řídicí signál: při české řeči originální stopu výrazně potlačí a český hlas vloží nad ni, po skončení české repliky originál plynule vrátí. Hudba a ruchy tak zůstávají zachované, ale pro úplné odstranění anglického dialogu by byl potřeba samostatný source-separation model.
 
 ## FFmpeg mux
 
