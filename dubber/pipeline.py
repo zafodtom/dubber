@@ -21,6 +21,7 @@ from .media import (
     mux_video_dual_audio,
     mux_video_mixed,
     safe_rmtree,
+    soften_xtts_tail,
     trim_edge_silence,
     wav_duration,
 )
@@ -456,6 +457,10 @@ class DubberPipeline:
                                 raise
 
                             trim_edge_silence(raw, trimmed)
+                            if getattr(speech, "provider_id", "") == "xtts":
+                                softened = audio_dir / f"{seg.id}s.wav"
+                                soften_xtts_tail(trimmed, softened)
+                                softened.replace(trimmed)
                             duration = wav_duration(trimmed)
                             if (
                                 getattr(speech, "provider_id", "") == "xtts"
@@ -567,6 +572,10 @@ class DubberPipeline:
                                     kind="runtime",
                                 )
                             trim_edge_silence(raw, trimmed)
+                            if getattr(fallback, "provider_id", "") == "xtts":
+                                softened = audio_dir / f"{seg.id}fs.wav"
+                                soften_xtts_tail(trimmed, softened)
+                                softened.replace(trimmed)
                             duration = wav_duration(trimmed)
                             if (
                                 getattr(fallback, "provider_id", "") == "xtts"
