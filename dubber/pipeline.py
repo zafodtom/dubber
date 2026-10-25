@@ -527,6 +527,16 @@ class DubberPipeline:
                                 continue
 
                             if self.natural_voice_mode:
+                                # Extremely overlong takes, especially brief
+                                # interjections, are often XTTS sampling failures.
+                                # Compare one alternate seed without changing pace.
+                                if ratio > 1.30 and seed_variant == 0 and attempt < 3:
+                                    seed_variant = 1
+                                    self.log(
+                                        "  Přirozený XTTS: nepřiměřeně dlouhý take; "
+                                        "zkouším ještě jiný seed bez změny rychlosti."
+                                    )
+                                    continue
                                 break
 
                             # XTTS speed is not deterministic enough to act as a
