@@ -14,7 +14,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QTableWidget,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -149,13 +149,20 @@ class Worker(QObject):
                     p.get("transcript_en") or None,
                     p.get("transcript_cz") or None,
                 )
-                self.prepared.emit([asdict(s) for s in segments], instruction)
                 if self.mode == "prepare":
+                    self.prepared.emit([asdict(s) for s in segments], instruction)
                     return
+                limit = int(p.get("segment_limit") or 0)
+                if limit > 0:
+                    segments = segments[:limit]
+                    self.log.emit(f"Testovací dabing: prvních {len(segments)} titulků.")
+                self.prepared.emit([asdict(s) for s in segments], instruction)
             else:
                 segments = [DubbingSegment(**d) for d in self.segment_dicts]
                 instruction = self.voice_instruction
 
+            if self.mode == "render" and int(p.get("segment_limit") or 0) > 0:
+                segments = segments[:int(p["segment_limit"])]
             result = pipe.render(
                 video=p["video"],
                 segments=segments,
@@ -163,6 +170,7 @@ class Worker(QObject):
                 output_dir=p["output_dir"],
                 generate_cz_only=p["cz_only"],
                 generate_mixed=p["mixed_output"],
+                segment_limit=int(p.get("segment_limit") or 0),
             )
             self.segments_updated.emit([asdict(s) for s in segments])
             self.finished.emit(result)
@@ -414,6 +422,16 @@ class MainWindow(QMainWindow):
         form.addRow("Hlasitost dabingu", self.loudness_match)
         form.addRow("CZ hlas vs originál", self.loudness_offset_lu)
         form.addRow("", mix_info)
+        self.segment_limit = QSpinBox()
+        self.segment_limit.setRange(0, 9999)
+        self.segment_limit.setSpecialValueText("Celé video")
+        self.segment_limit.setValue(0)
+        self.segment_limit.setToolTip("Například 5 = nadabovat jen prvních pět titulků; video zůstane v původní délce.")
+        form.addRow("Rozsah dabingu (počet prvních titulků)", self.segment_limit)
+
+        self.queue_add_btn = QPushButton("＋ Přidat aktuální nastavení do fronty")
+        self.queue_add_btn.clicked.connect(self._queue_add_current)
+        form.addRow("Fronta", self.queue_add_btn)
         self.tabs.addTab(input_tab, "1. Vstupy a nastavení")
 
         script_tab = QWidget()
@@ -451,21 +469,19 @@ class MainWindow(QMainWindow):
         queue_info.setWordWrap(True)
         queue_lay.addWidget(queue_info)
 
-        self.queue_table = QTableWidget(0, 6)
+        self.queue_table = QTableWidget(0, 7)
         self.queue_table.setHorizontalHeaderLabels([
-            "Stav", "Video", "CZ SRT", "EN SRT", "XTTS profil", "Výstup",
+            "Stav", "Video", "CZ SRT", "EN SRT", "XTTS profil", "Rozsah", "Výstup",
         ])
         qhdr = self.queue_table.horizontalHeader()
         qhdr.setSectionResizeMode(QHeaderView.ResizeToContents)
         qhdr.setSectionResizeMode(1, QHeaderView.Stretch)
-        qhdr.setSectionResizeMode(5, QHeaderView.Stretch)
+        qhdr.setSectionResizeMode(6, QHeaderView.Stretch)
         self.queue_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.queue_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         queue_lay.addWidget(self.queue_table, 1)
 
         queue_actions = QHBoxLayout()
-        self.queue_add_btn = QPushButton("＋ Přidat aktuální nastavení do fronty")
-        self.queue_add_btn.clicked.connect(self._queue_add_current)
         self.queue_remove_btn = QPushButton("Odebrat vybrané")
         self.queue_remove_btn.setEnabled(False)
         self.queue_remove_btn.clicked.connect(self._queue_remove_selected)
@@ -479,7 +495,6 @@ class MainWindow(QMainWindow):
         self.queue_stop_btn.setEnabled(False)
         self.queue_stop_btn.clicked.connect(self._queue_stop)
 
-        queue_actions.addWidget(self.queue_add_btn)
         queue_actions.addWidget(self.queue_remove_btn)
         queue_actions.addWidget(self.queue_clear_btn)
         queue_actions.addStretch(1)
@@ -526,6 +541,7 @@ class MainWindow(QMainWindow):
             data = {}
 
         self.output.setText(data.get("output", ""))
+        self.segment_limit.setValue(int(data.get("segment_limit", 0)))
         self.text_model.setCurrentText(data.get("text_model", "gpt-5.6-luna"))
         self.match_srt_duration.setChecked(bool(data.get("match_srt_duration", True)))
         self.adapt_czech_timing.setChecked(bool(data.get("adapt_czech_timing", False)))
@@ -558,6 +574,7 @@ class MainWindow(QMainWindow):
     def _save_settings(self) -> None:
         data = {
             "output": self.output.text(),
+            "segment_limit": self.segment_limit.value(),
             "text_model": self.text_model.currentText().strip(),
             "match_srt_duration": self.match_srt_duration.isChecked(),
             "adapt_czech_timing": self.adapt_czech_timing.isChecked(),
@@ -594,6 +611,7 @@ class MainWindow(QMainWindow):
             "transcript_en": self.tr_en.text(),
             "transcript_cz": self.tr_cz.text(),
             "output_dir": self.output.text(),
+            "segment_limit": self.segment_limit.value(),
             "api_key": self.api_key.text().strip(),
             "text_model": self.text_model.currentText().strip(),
             "match_srt_duration": self.match_srt_duration.isChecked(),
@@ -665,6 +683,7 @@ class MainWindow(QMainWindow):
                 Path(str(p.get("cz_srt") or "")).name if p.get("cz_srt") else "",
                 Path(str(p.get("en_srt") or "")).name if p.get("en_srt") else "",
                 str(p.get("xtts_profile") or ""),
+                f"Prvních {p['segment_limit']}" if p.get("segment_limit") else "Celé video",
                 str(p.get("output_dir") or ""),
             ]
             for col, value in enumerate(values):
@@ -698,7 +717,6 @@ class MainWindow(QMainWindow):
             "result": None,
         })
         self._queue_refresh_table()
-        self.tabs.setCurrentWidget(self.queue_tab)
         self._log(f"Fronta: přidáno {Path(params['video']).name}.")
 
     def _queue_remove_selected(self) -> None:
