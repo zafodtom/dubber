@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-moss/
 venv/
 build/
 dist/
@@ -20,6 +21,7 @@ settings.json
 # Generated media and work files
 output/
 work/
+moss_comparison/
 *.wav
 *.mp3
 *.mp4
