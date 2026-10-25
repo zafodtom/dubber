@@ -136,6 +136,15 @@ def test_imported_scenario_can_render_without_translation(tmp_path, monkeypatch)
     assert not window.adapt_czech_timing.isChecked()
     assert not window._params()["en_srt"]
     assert window._table_to_segments()[0]["czech_text"] == "Ahoj"
+    dispatched = []
+    monkeypatch.setattr(window, "_validate", lambda mode: True)
+    monkeypatch.setattr(window, "_save_settings", lambda: None)
+    monkeypatch.setattr(
+        window, "_start_worker",
+        lambda mode, *args, **kwargs: dispatched.append(mode),
+    )
+    window._start("full")
+    assert dispatched == ["render"]  # Never silently retranslate an imported script.
     window.close()
     window.deleteLater()
     app.processEvents()
