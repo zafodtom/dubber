@@ -142,6 +142,7 @@ class Worker(QObject):
                 xtts_speed=p["xtts_speed"],
                 xtts_compact_pauses=p["xtts_compact_pauses"],
                 match_srt_duration=p["match_srt_duration"],
+                natural_voice_mode=p.get("natural_voice_mode", True),
                 adapt_czech_timing=p["adapt_czech_timing"],
                 ai_directing=p.get("ai_directing", False),
                 loudness_match=p["loudness_match"],
@@ -318,6 +319,18 @@ class MainWindow(QMainWindow):
         self.text_model.setEditable(True)
         self.text_model.addItems(["gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol"])
 
+        self.natural_voice_mode = QCheckBox(
+            "Přirozený hlas XTTS (referenční režim bez úprav pauz a tempa)"
+        )
+        self.natural_voice_mode.setChecked(True)
+        natural_info = QLabel(
+            "Výchozí doporučení pro kvalitu: jeden přirozený XTTS take (případně "
+            "alternativní seed při podezřelém konci), bez následného natahování, "
+            "stlačování či vkládání pauz. Replika může přesáhnout časové okno. "
+            "Vypnutím se vrátí původní adaptivní algoritmus."
+        )
+        natural_info.setWordWrap(True)
+
         self.match_srt_duration = QCheckBox(
             "Přenést jen delší frázové pauzy originálu (bez mikro-pauz a natahování slov)"
         )
@@ -354,7 +367,9 @@ class MainWindow(QMainWindow):
         self.cache_enabled.setChecked(True)
 
         form.addRow("Model pro překlad/adaptaci", self.text_model)
-        form.addRow("Synchronizace SRT", self.match_srt_duration)
+        form.addRow("Kvalita hlasu", self.natural_voice_mode)
+        form.addRow("", natural_info)
+        form.addRow("Synchronizace SRT (adaptivní režim)", self.match_srt_duration)
         form.addRow("AI režie", self.ai_directing)
         form.addRow("", directing_info)
         form.addRow("CZ text a timing", self.adapt_czech_timing)
@@ -594,6 +609,7 @@ class MainWindow(QMainWindow):
         self.segment_limit.setValue(int(data.get("segment_limit", 0)))
         self.text_model.setCurrentText(data.get("text_model", "gpt-5.6-luna"))
         self.match_srt_duration.setChecked(bool(data.get("match_srt_duration", True)))
+        self.natural_voice_mode.setChecked(bool(data.get("natural_voice_mode", True)))
         self.adapt_czech_timing.setChecked(bool(data.get("adapt_czech_timing", False)))
         self.ai_directing.setChecked(bool(data.get("ai_directing", False)))
         self.max_tempo_factor.setValue(float(data.get("max_tempo_factor", 1.25)))
@@ -629,6 +645,7 @@ class MainWindow(QMainWindow):
             "segment_limit": self.segment_limit.value(),
             "text_model": self.text_model.currentText().strip(),
             "match_srt_duration": self.match_srt_duration.isChecked(),
+            "natural_voice_mode": self.natural_voice_mode.isChecked(),
             "adapt_czech_timing": self.adapt_czech_timing.isChecked(),
             "ai_directing": self.ai_directing.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
@@ -670,6 +687,7 @@ class MainWindow(QMainWindow):
             "api_key": self.api_key.text().strip(),
             "text_model": self.text_model.currentText().strip(),
             "match_srt_duration": self.match_srt_duration.isChecked(),
+            "natural_voice_mode": self.natural_voice_mode.isChecked(),
             "adapt_czech_timing": self.adapt_czech_timing.isChecked(),
             "ai_directing": self.ai_directing.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
