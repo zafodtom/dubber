@@ -25,7 +25,7 @@ def test_builtin_speakers_are_available_without_profile_file(tmp_path):
 
 def test_builtin_speaker_does_not_require_reference_wav(tmp_path):
     session = object.__new__(XttsSession)
-    session.profiles = XttsProfileStore(tmp_path / "profiles.json").load()
+    session.profiles = XttsProfileStore(tmp_path / "profiles.json").available()
     session.default_profile = BUILTIN_PROFILE_PREFIX + "Ana Florence"
     assert session._profile("").builtin_speaker == "Ana Florence"
     assert session.profile_identity("")["builtin_speaker"] == "Ana Florence"
