@@ -35,6 +35,7 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
     assert window.xtts_compact_pauses.isChecked()
     assert window.match_srt_duration.isChecked()
     assert not window.adapt_czech_timing.isChecked()
+    assert not window.ai_directing.isChecked()
     assert window.loudness_match.isChecked()
     assert abs(window.loudness_offset_lu.value()) < 0.001
     assert window.queue_table.columnCount() == 8
@@ -80,6 +81,25 @@ def test_queue_captures_snapshot_of_current_inputs(tmp_path, monkeypatch) -> Non
     assert window.queue_jobs[0]["params"]["video"] == str(video1)
     assert window.queue_table.item(0, 0).text() == "Čeká"
 
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_ai_directing_explicit_saved_preference_is_preserved(tmp_path, monkeypatch) -> None:
+    import json
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    settings_dir = tmp_path / "Dubber"
+    settings_dir.mkdir()
+    (settings_dir / "settings.json").write_text(
+        json.dumps({"ai_directing": True}), encoding="utf-8"
+    )
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    assert window.ai_directing.isChecked()
     window.close()
     window.deleteLater()
     app.processEvents()
