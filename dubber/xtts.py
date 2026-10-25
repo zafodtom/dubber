@@ -20,7 +20,24 @@ from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
 XTTS_MODEL_NAME = "tts_models/multilingual/multi-dataset/xtts_v2"
 XTTS_MODEL_VERSION = "2.0.3"
 COQUI_TTS_VERSION = "0.28.0"
-XTTS_INFERENCE_REV = 4
+XTTS_INFERENCE_REV = 5
+
+BUILTIN_XTTS_SPEAKERS = (
+    "Ana Florence", "Claribel Dervla", "Daisy Studious",
+    "Barbora MacLean", "Maja Ruoho",
+)
+BUILTIN_PROFILE_PREFIX = "Coqui · "
+
+
+def builtin_voice_profiles() -> dict[str, "XttsVoiceProfile"]:
+    return {
+        f"{BUILTIN_PROFILE_PREFIX}{speaker}": XttsVoiceProfile(
+            name=f"{BUILTIN_PROFILE_PREFIX}{speaker}",
+            reference_wav="", builtin_speaker=speaker,
+        )
+        for speaker in BUILTIN_XTTS_SPEAKERS
+    }
+
 MODEL_DOWNLOAD_GB = 2.1
 
 LogFn = Callable[[str], None]
@@ -90,6 +107,7 @@ def worker_script_path() -> Path:
 class XttsVoiceProfile:
     name: str
     reference_wav: str
+    builtin_speaker: str = ""
     speed: float = 1.0
     temperature: float = 0.65
     length_penalty: float = 1.0
@@ -105,6 +123,7 @@ class XttsVoiceProfile:
         return {
             "name": self.name,
             "reference_sha256": self.reference_hash(),
+            "builtin_speaker": self.builtin_speaker,
             "speed": round(float(self.speed), 4),
             "temperature": round(float(self.temperature), 4),
             "length_penalty": round(float(self.length_penalty), 4),
@@ -121,12 +140,12 @@ class XttsProfileStore:
 
     def load(self) -> dict[str, XttsVoiceProfile]:
         if not self.path.exists():
-            return {}
+            return builtin_voice_profiles()
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except Exception:
-            return {}
-        result: dict[str, XttsVoiceProfile] = {}
+            return builtin_voice_profiles()
+        result: dict[str, XttsVoiceProfile] = builtin_voice_profiles()
         migrated = False
         for item in raw.get("profiles", []):
             try:
@@ -141,7 +160,8 @@ class XttsProfileStore:
                     data["top_k"] = 40
                     migrated = True
                 profile = XttsVoiceProfile(**data)
-                result[profile.name] = profile
+                if profile.name not in builtin_voice_profiles():
+                    result[profile.name] = profile
             except Exception:
                 continue
         if migrated:
@@ -149,15 +169,19 @@ class XttsProfileStore:
         return result
 
     def save(self, profiles: dict[str, XttsVoiceProfile]) -> None:
-        payload = {"profiles": [asdict(p) for p in profiles.values()]}
+        payload = {"profiles": [asdict(p) for p in profiles.values() if not p.builtin_speaker]}
         self.path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def upsert(self, profile: XttsVoiceProfile) -> None:
+        if profile.name in builtin_voice_profiles() or profile.builtin_speaker:
+            raise ValueError("Vestavěný hlas Coqui nelze přepsat.")
         profiles = self.load()
         profiles[profile.name] = profile
         self.save(profiles)
 
     def remove(self, name: str) -> None:
+        if name in builtin_voice_profiles():
+            raise ValueError("Vestavěný hlas Coqui nelze odstranit.")
         profiles = self.load()
         profiles.pop(name, None)
         self.save(profiles)
@@ -592,6 +616,10 @@ class XttsSession:
                 f"XTTS hlasový profil '{name}' nebyl nalezen.",
                 kind="configuration",
             )
+        if profile.builtin_speaker:
+            if profile.builtin_speaker not in BUILTIN_XTTS_SPEAKERS:
+                raise TTSProviderError("Neznámý vestavěný hlas XTTS.", kind="configuration")
+            return profile
         if not Path(profile.reference_wav).exists():
             raise TTSProviderError(
                 f"Referenční WAV profilu '{name}' neexistuje: {profile.reference_wav}",
@@ -633,6 +661,7 @@ class XttsSession:
             "text": text,
             "output": str(output_wav),
             "reference_wav": profile.reference_wav,
+            "builtin_speaker": profile.builtin_speaker,
             "profile_key": f"{profile.name}:{profile_hash}",
             "seed": seed,
             "speed": combined_speed,
