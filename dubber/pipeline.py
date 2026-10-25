@@ -756,7 +756,7 @@ class DubberPipeline:
         self.log("Skládám českou zvukovou stopu…")
         raw_dub_track = work / "dub_unmatched.wav"
         dub_track = artifact_dir / f"{stem}_CZ_dubbing.wav"
-        build_dub_track(active, raw_dub_track)
+        build_dub_track(active, raw_dub_track, log=self.log)
 
         loudness_metrics: dict[str, float] = {}
         if self.loudness_match:
