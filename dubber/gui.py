@@ -181,6 +181,7 @@ class Worker(QObject):
                 generate_cz_only=p["cz_only"],
                 generate_mixed=p["mixed_output"],
                 segment_limit=int(p.get("segment_limit") or 0),
+                save_support_files=not p.get("only_final_video", True),
             )
             self.segments_updated.emit([asdict(s) for s in segments])
             self.finished.emit(result)
@@ -439,6 +440,13 @@ class MainWindow(QMainWindow):
         form.addRow("Hlasitost dabingu", self.loudness_match)
         form.addRow("CZ hlas vs originál", self.loudness_offset_lu)
         form.addRow("", mix_info)
+        self.only_final_video = QCheckBox("Ukládat pouze finální MP4 (bez samostatných WAV, SRT a projektových souborů)")
+        self.only_final_video.setChecked(True)
+        self.only_final_video.setToolTip(
+            "České titulky se při EN-only vstupu stále vytvoří pro dabing. "
+            "Jejich samostatný SRT soubor se uloží jen při vypnutí této volby."
+        )
+        form.addRow("Výstupní soubory", self.only_final_video)
         self.segment_limit = QSpinBox()
         self.segment_limit.setRange(0, 9999)
         self.segment_limit.setSpecialValueText("Celé video")
@@ -558,6 +566,7 @@ class MainWindow(QMainWindow):
             data = {}
 
         self.output.setText(data.get("output", ""))
+        self.only_final_video.setChecked(bool(data.get("only_final_video", True)))
         self.segment_limit.setValue(int(data.get("segment_limit", 0)))
         self.text_model.setCurrentText(data.get("text_model", "gpt-5.6-luna"))
         self.match_srt_duration.setChecked(bool(data.get("match_srt_duration", True)))
@@ -591,6 +600,7 @@ class MainWindow(QMainWindow):
     def _save_settings(self) -> None:
         data = {
             "output": self.output.text(),
+            "only_final_video": self.only_final_video.isChecked(),
             "segment_limit": self.segment_limit.value(),
             "text_model": self.text_model.currentText().strip(),
             "match_srt_duration": self.match_srt_duration.isChecked(),
@@ -628,6 +638,7 @@ class MainWindow(QMainWindow):
             "transcript_en": self.tr_en.text(),
             "transcript_cz": self.tr_cz.text(),
             "output_dir": self.output.text(),
+            "only_final_video": self.only_final_video.isChecked(),
             "segment_limit": self.segment_limit.value(),
             "api_key": self.api_key.text().strip(),
             "text_model": self.text_model.currentText().strip(),
