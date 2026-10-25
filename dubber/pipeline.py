@@ -57,6 +57,7 @@ class DubberPipeline:
         xtts_speed: float = 1.08,
         xtts_compact_pauses: bool = True,
         match_srt_duration: bool = True,
+        natural_voice_mode: bool = False,
         adapt_czech_timing: bool = False,
         ai_directing: bool = False,
         loudness_match: bool = True,
@@ -77,6 +78,7 @@ class DubberPipeline:
         self.xtts_speed = max(0.5, min(1.5, float(xtts_speed)))
         self.xtts_compact_pauses = bool(xtts_compact_pauses)
         self.match_srt_duration = bool(match_srt_duration)
+        self.natural_voice_mode = bool(natural_voice_mode)
         self.adapt_czech_timing = bool(adapt_czech_timing)
         self.ai_directing = bool(ai_directing)
         self.loudness_match = bool(loudness_match)
@@ -309,6 +311,7 @@ class DubberPipeline:
             "xtts_speed": self.xtts_speed,
             "xtts_compact_pauses": self.xtts_compact_pauses,
             "match_srt_duration": self.match_srt_duration,
+            "natural_voice_mode": self.natural_voice_mode,
             "adapt_czech_timing": self.adapt_czech_timing,
             "ai_directing": self.ai_directing,
             "loudness_match": self.loudness_match,
@@ -393,8 +396,8 @@ class DubberPipeline:
 
                     final_audio = audio_dir / f"{seg.id}.wav"
                     best_audio = audio_dir / f"{seg.id}best.wav"
-                    native_speed = max(0.85, min(1.15,
-                        self.xtts_speed * self._delivery_speed_factor(seg)))
+                    native_speed = (1.0 if self.natural_voice_mode else max(0.85, min(1.15,
+                        self.xtts_speed * self._delivery_speed_factor(seg))))
                     if seg.delivery:
                         self.log(
                             f"  AI režie: {seg.delivery[:180]} | "
@@ -439,7 +442,8 @@ class DubberPipeline:
                             # Only compress abnormal internal pauses when the take
                             # is actually too long. Never shorten pauses in a take
                             # that already finishes before the source speech window.
-                            if self.xtts_compact_pauses and duration > available * 1.05:
+                            if (not self.natural_voice_mode and self.xtts_compact_pauses
+                                    and duration > available * 1.05):
                                 polished = audio_dir / f"{seg.id}p{attempt}.wav"
                                 before_pause = duration
                                 polish_xtts_audio(trimmed, polished)
@@ -487,7 +491,8 @@ class DubberPipeline:
                             # duration does not correlate monotonically with text
                             # length. Keep every previous take as a candidate.
                             if (
-                                self.adapt_czech_timing
+                                not self.natural_voice_mode
+                                and self.adapt_czech_timing
                                 and self.ai is not None
                                 and ratio < 0.80
                                 and adaptations_done < 2
@@ -520,6 +525,9 @@ class DubberPipeline:
                                 seed_variant = 1
                                 self.log("  Opakuji XTTS s alternativním seedem kvůli konci repliky.")
                                 continue
+
+                            if self.natural_voice_mode:
+                                break
 
                             # XTTS speed is not deterministic enough to act as a
                             # precise duration controller. Short takes are handled
@@ -563,7 +571,7 @@ class DubberPipeline:
                         # Gentle tempo adaptation BEFORE transferring natural pauses.
                         # Never stretch a short line to fill a whole subtitle window:
                         # this preserves intelligibility and leaves room for hesitation.
-                        if self.match_srt_duration:
+                        if self.match_srt_duration and not self.natural_voice_mode:
                             slow_factor = natural_slowdown_factor(duration, available)
                             if slow_factor < 0.995:
                                 slowed = audio_dir / f"{seg.id}slow.wav"
@@ -578,7 +586,8 @@ class DubberPipeline:
                         # For short takes preserve spoken samples and expand
                         # only low-energy gaps according to the original speaker's
                         # pause rhythm inside the same SRT window.
-                        if self.match_srt_duration and duration < available * 0.97:
+                        if (self.match_srt_duration and not self.natural_voice_mode
+                                and duration < available * 0.97):
                             rhythmic = audio_dir / f"{seg.id}rhythm.wav"
                             rhythm = transfer_source_pause_rhythm(
                                 video,
@@ -593,7 +602,7 @@ class DubberPipeline:
                                 pause_added = max(0.0, rhythm["after"] - duration)
                                 duration = rhythm["after"]
 
-                        if duration > available * 1.03:
+                        if duration > available * 1.03 and not self.natural_voice_mode:
                             required_factor = duration / available
                             post_factor, exceeded_tempo_cap = bounded_tempo_factor(
                                 duration, available, self.max_tempo_factor
@@ -613,7 +622,15 @@ class DubberPipeline:
                             change_tempo(best_audio, final_audio, post_factor)
                         else:
                             shutil.copy2(best_audio, final_audio)
-                            if self.match_srt_duration and duration < available * 0.90:
+                            if self.natural_voice_mode and duration > available * 1.03:
+                                seg.timing_warning = (
+                                    f"Přirozený hlas přesahuje časové okno: "
+                                    f"{duration:.2f}/{available:.2f} s. "
+                                    "Bez úpravy tempa; může překrýt další repliku."
+                                )
+                                self.log("  VAROVÁNÍ: " + seg.timing_warning)
+                            if (not self.natural_voice_mode and self.match_srt_duration
+                                    and duration < available * 0.90):
                                 shortfall = available - duration
                                 seg.timing_warning = (
                                     f"Po přenesení rytmu originálu je CZ replika stále o {shortfall:.2f} s "
