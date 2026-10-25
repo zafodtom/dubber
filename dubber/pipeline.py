@@ -60,7 +60,7 @@ class DubberPipeline:
         ai_directing: bool = False,
         loudness_match: bool = True,
         loudness_offset_lu: float = 0.0,
-        max_tempo_factor: float = 1.50,
+        max_tempo_factor: float = 1.25,
         cache_enabled: bool = True,
         force_segment_ids: set[str] | None = None,
         cancel: CancelFn | None = None,
