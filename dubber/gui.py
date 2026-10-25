@@ -10,7 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import keyring
-from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
@@ -226,6 +226,10 @@ class MainWindow(QMainWindow):
         self.segments: list[dict] = []
         self.thread: QThread | None = None
         self.worker: Worker | None = None
+        self.queue_jobs: list[dict] = []
+        self.queue_active = False
+        self.queue_stop_requested = False
+        self.queue_current_index: int | None = None
         self.profile_store = XttsProfileStore()
         self._xtts_error_active = False
         self._build_ui()
@@ -387,7 +391,10 @@ class MainWindow(QMainWindow):
         info.setWordWrap(True)
         form.addRow("", info)
 
-        audio_info = QLabel("Stopa 1: původní zvuk • Stopa 2: Český dabing")
+        audio_info = QLabel(
+            "Hlavní MP4 vždy obsahuje 3 stopy: 1 Original • 2 Český dabing • 3 Český mix"
+        )
+        audio_info.setWordWrap(True)
         self.loudness_match = QCheckBox("Automaticky srovnat hlasitost CZ s originální řečí v SRT oknech")
         self.loudness_match.setChecked(True)
         self.loudness_offset_lu = QDoubleSpinBox()
@@ -397,24 +404,16 @@ class MainWindow(QMainWindow):
         self.loudness_offset_lu.setValue(0.0)
         self.loudness_offset_lu.setSuffix(" LU")
 
-        self.mixed_output = QCheckBox("Vytvořit CZ mix: originální pozadí + český hlas")
-        self.mixed_output.setChecked(True)
-        self.cz_only = QCheckBox("Vytvořit navíc variantu pouze s českým hlasem")
-        self.cz_only.setChecked(True)
-
         mix_info = QLabel(
-            "CZ mix není source-separation: při české řeči Dubber plynule ztlumí celou originální "
-            "audio stopu a přes ni přimíchá český hlas. Hudba a ruchy tak zůstanou, ale původní "
-            "anglický hlas může být při řeči ještě slabě slyšitelný."
+            "Český mix je vždy třetí audio stopa stejného MP4. V řečových SRT oknech se originál "
+            "výrazně ztlumí a český hlas se přimíchá nad něj; mimo řečová okna zůstává originál beze změny."
         )
         mix_info.setWordWrap(True)
 
         form.addRow("Audio v hlavním MP4", audio_info)
         form.addRow("Hlasitost dabingu", self.loudness_match)
         form.addRow("CZ hlas vs originál", self.loudness_offset_lu)
-        form.addRow("Kombinovaný výstup", self.mixed_output)
         form.addRow("", mix_info)
-        form.addRow("Další výstup", self.cz_only)
         self.tabs.addTab(input_tab, "1. Vstupy a nastavení")
 
         script_tab = QWidget()
@@ -443,12 +442,55 @@ class MainWindow(QMainWindow):
         script_lay.addLayout(row_actions)
         self.tabs.addTab(script_tab, "2. Dabingový scénář")
 
-        log_tab = QWidget()
-        log_lay = QVBoxLayout(log_tab)
+        self.queue_tab = QWidget()
+        queue_lay = QVBoxLayout(self.queue_tab)
+        queue_info = QLabel(
+            "Fronta ukládá snapshot aktuálního videa, titulků, hlasového profilu a nastavení. "
+            "Položky se zpracují postupně v pořadí shora dolů."
+        )
+        queue_info.setWordWrap(True)
+        queue_lay.addWidget(queue_info)
+
+        self.queue_table = QTableWidget(0, 6)
+        self.queue_table.setHorizontalHeaderLabels([
+            "Stav", "Video", "CZ SRT", "EN SRT", "XTTS profil", "Výstup",
+        ])
+        qhdr = self.queue_table.horizontalHeader()
+        qhdr.setSectionResizeMode(QHeaderView.ResizeToContents)
+        qhdr.setSectionResizeMode(1, QHeaderView.Stretch)
+        qhdr.setSectionResizeMode(5, QHeaderView.Stretch)
+        self.queue_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.queue_table.setSelectionMode(QTableWidget.ExtendedSelection)
+        queue_lay.addWidget(self.queue_table, 1)
+
+        queue_actions = QHBoxLayout()
+        self.queue_add_btn = QPushButton("＋ Přidat aktuální nastavení do fronty")
+        self.queue_add_btn.clicked.connect(self._queue_add_current)
+        self.queue_remove_btn = QPushButton("Odebrat vybrané")
+        self.queue_remove_btn.clicked.connect(self._queue_remove_selected)
+        self.queue_clear_btn = QPushButton("Vyčistit frontu")
+        self.queue_clear_btn.clicked.connect(self._queue_clear)
+        self.queue_start_btn = QPushButton("▶ Spustit frontu")
+        self.queue_start_btn.clicked.connect(self._queue_start)
+        self.queue_stop_btn = QPushButton("■ Zastavit frontu")
+        self.queue_stop_btn.setEnabled(False)
+        self.queue_stop_btn.clicked.connect(self._queue_stop)
+
+        queue_actions.addWidget(self.queue_add_btn)
+        queue_actions.addWidget(self.queue_remove_btn)
+        queue_actions.addWidget(self.queue_clear_btn)
+        queue_actions.addStretch(1)
+        queue_actions.addWidget(self.queue_stop_btn)
+        queue_actions.addWidget(self.queue_start_btn)
+        queue_lay.addLayout(queue_actions)
+        self.tabs.addTab(self.queue_tab, "3. Fronta")
+
+        self.log_tab = QWidget()
+        log_lay = QVBoxLayout(self.log_tab)
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
         log_lay.addWidget(self.log_box)
-        self.tabs.addTab(log_tab, "3. Průběh")
+        self.tabs.addTab(self.log_tab, "4. Průběh")
 
         controls = QHBoxLayout()
         self.prepare_btn = QPushButton("Připravit texty a styl hlasu")
@@ -499,8 +541,6 @@ class MainWindow(QMainWindow):
         self._saved_xtts_profile = data.get("xtts_profile", "")
         self.loudness_match.setChecked(bool(data.get("loudness_match", True)))
         self.loudness_offset_lu.setValue(float(data.get("loudness_offset_lu", 0.0)))
-        self.mixed_output.setChecked(bool(data.get("mixed_output", True)))
-        self.cz_only.setChecked(bool(data.get("cz_only", True)))
 
         try:
             saved = keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
@@ -528,8 +568,8 @@ class MainWindow(QMainWindow):
             "xtts_pacing_rev": 1,
             "loudness_match": self.loudness_match.isChecked(),
             "loudness_offset_lu": self.loudness_offset_lu.value(),
-            "mixed_output": self.mixed_output.isChecked(),
-            "cz_only": self.cz_only.isChecked(),
+            "mixed_output": True,
+            "cz_only": False,
         }
         settings_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         try:
@@ -872,20 +912,41 @@ class MainWindow(QMainWindow):
         self._save_settings()
 
         params = self._params()
+        segs = self._table_to_segments() if mode in {"render", "regenerate"} else None
+        worker_mode = "render" if mode == "regenerate" else mode
+        self._start_worker(
+            worker_mode,
+            params,
+            segments=segs,
+            force_segment_ids=force_segment_ids,
+            queue_index=None,
+        )
+
+    def _start_worker(
+        self,
+        mode: str,
+        params: dict,
+        *,
+        segments: list[dict] | None = None,
+        force_segment_ids: set[str] | None = None,
+        queue_index: int | None = None,
+    ) -> None:
+        if self.thread and self.thread.isRunning():
+            return
+
+        self.queue_current_index = queue_index
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
-        if mode in {"full", "render", "regenerate"}:
+        if mode in {"full", "render"}:
             self.xtts_status.setText("načítání při prvním použití v dávce…")
 
         self._set_busy(True)
-        self.tabs.setCurrentIndex(2)
+        self.tabs.setCurrentWidget(self.log_tab)
         self.thread = QThread(self)
-        segs = self._table_to_segments() if mode in {"render", "regenerate"} else None
-        worker_mode = "render" if mode == "regenerate" else mode
         self.worker = Worker(
-            worker_mode,
+            mode,
             params,
-            segs,
+            segments,
             "",
             force_segment_ids=force_segment_ids,
         )
