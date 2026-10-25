@@ -12,7 +12,7 @@ Desktopová aplikace pro český AI dabing videa: **OpenAI pouze pro textový p�
 6. krátký hotový WAV se už uměle nezpomaluje; pokud je stále kratší, zbytek SRT okna zůstane tichý,
 7. příliš dlouhý take se po nativní kalibraci případně jemně zrychlí přes FFmpeg `atempo`,
 8. česká stopa se loudness-matchne proti originální řeči ve stejných SRT oknech,
-9. vznikne dual-audio MP4 a volitelný CZ mix s výrazně potlačeným originálem pod českým hlasem.
+9. vznikne jeden hlavní MP4 se třemi přepínatelnými audio stopami: **Original / Český dabing / Český mix**.
 
 FFmpeg se nestahuje ručně – aplikace používá binárku z balíčku `imageio-ffmpeg`.
 
@@ -122,6 +122,17 @@ XTTS je záměrně instalován do odděleného prostředí; PyTorch ani modelov�
 
 Podrobná instalace, architektura, hardware a testování: [docs/XTTS.md](docs/XTTS.md).
 
+## Fronta více videí
+
+V záložce **Fronta** lze připravit více videí předem:
+
+1. nastav video, CZ/EN SRT, výstupní složku, XTTS profil a ostatní volby,
+2. klikni **Přidat aktuální nastavení do fronty**,
+3. změň vstupy pro další video a přidej další položku,
+4. klikni **Spustit frontu**.
+
+Každá položka je snapshot svého nastavení, takže pozdější změna formuláře už předchozí položku nezmění. Úlohy se zpracují postupně; chyba jedné položky nezastaví ostatní. Stav je vidět jako **Čeká / Běží / Hotovo / Chyba / Přerušeno**. Tlačítko **Zastavit frontu** přeruší aktuální úlohu a další už nespustí.
+
 ## Dva režimy práce
 
 ### Automaticky
@@ -138,18 +149,22 @@ Podrobná instalace, architektura, hardware a testování: [docs/XTTS.md](docs/X
 
 ## Výstupy
 
-Pro vstup `video.mp4` typicky vzniknou:
+Pro vstup `video.mp4` vznikne hlavní:
 
-- `video_CZ_dubbed.mp4` – video se dvěma audio stopami:
+- `video_CZ_dubbed.mp4` – video **vždy se třemi audio stopami**:
   - stopa 1: **Original**,
   - stopa 2: **Český dabing** (`language=ces`),
-- `video_CZ_only.mp4` – pouze český hlas, pokud je zapnuto,
-- `video_CZ_dubbing.wav` – samostatná česká stopa po loudness matchingu,
+  - stopa 3: **Český mix** (`language=ces`).
+
+Technické/doplňkové soubory:
+
+- `video_CZ_dubbing.wav` – samostatná čistá česká stopa po loudness matchingu,
 - `video_CZ_mix.wav` – kombinovaný zvuk: originální pozadí + český hlas,
-- `video_CZ_mixed.mp4` – video s kombinovanou českou mix stopou, pokud je zapnuto,
-- `video_CZ_dubbing.srt` – finální český dabingový text,
-- `video_voice_instruction.txt` – globální hlasová instrukce,
+- `video_CZ_dubbing.srt` – finální český dabingový text skutečně vybraný při renderu,
+- `video_voice_instruction.txt` – technický metadata soubor,
 - `video_dubbing_project.json` – technický report včetně modelu a časových korekcí.
+
+Samostatné `*_CZ_mixed.mp4` a `*_CZ_only.mp4` už nejsou potřeba; obě varianty jsou přímo audio stopami hlavního MP4.
 
 ## Hlasitost a kombinovaný CZ mix
 
@@ -159,7 +174,7 @@ Kombinovaný výstup nepoužívá source separation. V každém SRT řečovém o
 
 ## FFmpeg mux
 
-Hlavní MP4 nepřekóduje obraz: video stream se kopíruje, obě audio stopy se uloží do AAC. FFmpeg průběh je během muxování vidět živě v záložce *Průběh*.
+Hlavní MP4 nepřekóduje obraz: video stream se kopíruje, všechny tři audio stopy se uloží do AAC. FFmpeg průběh je během muxování vidět živě v záložce *Průběh*.
 
 ## EXE build
 
