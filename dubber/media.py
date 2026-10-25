@@ -761,6 +761,58 @@ def mux_video_dual_audio(
     log(f"MUX: hotový soubor má {output.stat().st_size / 1024 / 1024:.1f} MB")
 
 
+def mux_video_three_audio(
+    video: str | Path,
+    dub_wav: str | Path,
+    mixed_wav: str | Path,
+    output: str | Path,
+    log: LogFn | None = None,
+    timeout_seconds: int = 1800,
+) -> None:
+    """Create the canonical Dubber MP4 with Original, Czech dub and Czech mix."""
+    video = Path(video)
+    dub_wav = Path(dub_wav)
+    mixed_wav = Path(mixed_wav)
+    output = Path(output)
+    log = log or (lambda _: None)
+
+    log(f"MUX: video = {video}")
+    log(f"MUX: česká WAV = {dub_wav} ({dub_wav.stat().st_size / 1024 / 1024:.1f} MB)")
+    log(f"MUX: mix WAV = {mixed_wav} ({mixed_wav.stat().st_size / 1024 / 1024:.1f} MB)")
+    log(
+        "MUX: mapování: Audio 1 Original | Audio 2 Český dabing | "
+        "Audio 3 Český mix"
+    )
+
+    _run_live([
+        "-i", str(video),
+        "-i", str(dub_wav),
+        "-i", str(mixed_wav),
+        "-map", "0:v:0",
+        "-map", "0:a:0",
+        "-map", "1:a:0",
+        "-map", "2:a:0",
+        "-map_metadata", "0",
+        "-c:v", "copy",
+        "-c:a:0", "aac", "-b:a:0", "192k",
+        "-c:a:1", "aac", "-b:a:1", "192k",
+        "-c:a:2", "aac", "-b:a:2", "192k",
+        "-metadata:s:a:0", "handler_name=Original",
+        "-metadata:s:a:1", "language=ces",
+        "-metadata:s:a:1", "handler_name=Český dabing",
+        "-metadata:s:a:2", "language=ces",
+        "-metadata:s:a:2", "handler_name=Český mix",
+        "-disposition:a:0", "default",
+        "-disposition:a:1", "0",
+        "-disposition:a:2", "0",
+        str(output),
+    ], log=log, label="MUX", timeout_seconds=timeout_seconds)
+
+    if not output.exists() or output.stat().st_size == 0:
+        raise MediaError("MUX skončil bez chyby, ale výsledné MP4 nevzniklo nebo je prázdné.")
+    log(f"MUX: hotový soubor má {output.stat().st_size / 1024 / 1024:.1f} MB")
+
+
 def mux_video_cz_only(
     video: str | Path,
     dub_wav: str | Path,
