@@ -39,7 +39,7 @@ echo Instaluji CPU PyTorch / torchaudio do oddeleneho prostredi...
 if errorlevel 1 exit /b 1
 
 echo Instaluji experimentalni MOSS dependencies...
-"%MOSS_PY%" -m pip install "transformers==5.0.0" "accelerate>=1.2" torchcodec soundfile librosa sentencepiece einops safetensors
+"%MOSS_PY%" -m pip install "transformers==5.0.0" "accelerate>=1.2" torchcodec==0.9.1 soundfile librosa sentencepiece einops safetensors
 if errorlevel 1 exit /b 1
 
 echo.
