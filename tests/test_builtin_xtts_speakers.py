@@ -15,7 +15,7 @@ from dubber.xtts import (
 
 
 def test_builtin_speakers_are_available_without_profile_file(tmp_path):
-    profiles = XttsProfileStore(tmp_path / "profiles.json").load()
+    profiles = XttsProfileStore(tmp_path / "profiles.json").available()
     assert len(profiles) == len(BUILTIN_XTTS_SPEAKERS)
     for name in BUILTIN_XTTS_SPEAKERS:
         profile = profiles[BUILTIN_PROFILE_PREFIX + name]
@@ -38,7 +38,7 @@ def test_existing_wav_profile_preserves_cache_identity():
 
 def test_builtin_voices_are_not_saved_as_custom_profiles(tmp_path):
     store = XttsProfileStore(tmp_path / "profiles.json")
-    store.save(store.load())
+    store.save(store.available())
     assert json.loads(store.path.read_text(encoding="utf-8")) == {"profiles": []}
 
 
