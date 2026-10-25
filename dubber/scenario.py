@@ -10,7 +10,7 @@ from .models import DubbingSegment
 SCENARIO_VERSION = 1
 SCENARIO_FIELDS = (
     "id", "start", "end", "source_text", "draft_czech", "czech_text",
-    "delivery", "locked_text", "voice_profile",
+    "delivery", "locked_text", "voice_profile", "seed_variant",
 )
 
 
@@ -23,6 +23,7 @@ def make_scenario(video: str, segments: list[dict]) -> dict:
         segment["start"] = float(item["start"])
         segment["end"] = float(item["end"])
         segment["locked_text"] = bool(item.get("locked_text", False))
+        segment["seed_variant"] = max(0, int(item.get("seed_variant", 0)))
         if not segment["id"] or not segment["czech_text"].strip():
             raise ValueError("Každá replika musí mít ID a český text.")
         if not (0 <= segment["start"] < segment["end"]):
