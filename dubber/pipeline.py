@@ -30,7 +30,10 @@ from .media import (
 )
 from .models import DubbingSegment
 from .openai_service import OpenAIService
-from .subtitles import build_exact_czech_segments, build_groups, parse_srt, read_transcript, write_srt
+from .subtitles import (
+    build_descript_vtt_segments, build_exact_czech_segments, build_groups,
+    parse_descript_vtt, parse_srt, read_transcript, write_srt,
+)
 from .tts_cache import TTSCache
 from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
 from .xtts import XttsProfileStore, XttsSession, default_xtts_home
@@ -88,35 +91,50 @@ class DubberPipeline:
         cz_srt: str | None,
         transcript_en_path: str | None,
         transcript_cz_path: str | None,
+        en_vtt: str | None = None,
     ) -> tuple[list[DubbingSegment], str]:
         self.progress(2)
-        en = parse_srt(en_srt) if en_srt else []
+        vtt_chunks = []
+        if en_vtt:
+            en, vtt_chunks = parse_descript_vtt(en_vtt)
+            self.log(
+                f"Descript VTT: načteno {len(en)} bloků a {len(vtt_chunks)} "
+                "časovaných částí textu; VTT má přednost před EN SRT."
+            )
+        else:
+            en = parse_srt(en_srt) if en_srt else []
         cz = parse_srt(cz_srt) if cz_srt else []
 
         if cz:
             exact_czech = True
             if en:
                 self.log(
-                    "České SRT nalezeno – používám přesný český text a jeho časování. "
-                    "Anglické SRT slouží jen jako volitelný kontext."
+                    "České SRT nalezeno – používám jeho přesný text a časování. "
+                    "Anglické VTT/SRT slouží jen jako významový kontext."
                 )
             else:
                 self.log(
-                    "České SRT nalezeno bez EN SRT – používám české SRT jako jediný "
+                    "České SRT nalezeno bez EN VTT/SRT – používám české SRT jako jediný "
                     "autoritativní podklad pro text i časování."
                 )
             segments = build_exact_czech_segments(cz, en)
         elif en:
             exact_czech = False
+            if en_vtt and vtt_chunks:
+                segments = build_descript_vtt_segments(en, vtt_chunks)
+                self.log(
+                    f"Descript VTT: vytvořeno {len(segments)} promluv z {len(en)} bloků "
+                    "podle časování textu a interpunkce."
+                )
+            else:
+                segments = build_groups(en)
+                self.log("Používám seskupování EN SRT/VTT podle časů a vět.")
             self.log(
-                "České SRT není zadáno – používám anglické SRT jako zdroj a vytvářím "
-                "časově přizpůsobený český překlad."
+                "České SRT není zadáno – z anglického podkladu vytvářím český překlad."
             )
-            segments = build_groups(en)
         else:
             raise ValueError(
-                "Zadejte alespoň jedno SRT: české SRT pro přímý dabing, "
-                "nebo anglické SRT pro automatický překlad do češtiny."
+                "Zadejte české SRT, nebo anglické Descript VTT / SRT."
             )
 
         transcript_en = read_transcript(transcript_en_path)
