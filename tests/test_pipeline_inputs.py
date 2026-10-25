@@ -66,7 +66,7 @@ def test_prepare_uses_english_when_czech_is_missing(tmp_path: Path, monkeypatch)
 
 def test_prepare_rejects_when_both_subtitle_files_are_missing(monkeypatch) -> None:
     pipe = _pipe()
-    with pytest.raises(ValueError, match="alespoň jedno SRT"):
+    with pytest.raises(ValueError, match="Zadejte české SRT"):
         pipe.prepare(
             en_srt="",
             cz_srt=None,
@@ -106,3 +106,68 @@ def test_prepare_english_requires_openai_key(tmp_path: Path) -> None:
             transcript_en_path=None,
             transcript_cz_path=None,
         )
+
+
+
+def test_prepare_prefers_descript_vtt_over_english_srt(tmp_path: Path, monkeypatch) -> None:
+    vtt = tmp_path / "descript.vtt"
+    vtt.write_text(
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:13.000\n"
+        "I<00:00:01.200> want<00:00:02.000> this<00:00:03.500> today,"
+        "<00:00:09.000>and<00:00:09.300> then<00:00:10.000> another<00:00:11.000> sentence.\n",
+        encoding="utf-8",
+    )
+    srt = tmp_path / "display.en.srt"
+    srt.write_text(
+        "1\n00:00:01,000 --> 00:00:13,000\nThis display SRT must be ignored.\n",
+        encoding="utf-8",
+    )
+    pipe = _pipe()
+    monkeypatch.setattr(
+        pipe.ai, "polish_segments",
+        lambda segments, *args, **kwargs: [
+            setattr(seg, "czech_text", f"Česká replika {i}.")
+            for i, seg in enumerate(segments)
+        ],
+    )
+    segments, _ = pipe.prepare(
+        en_srt=str(srt),
+        cz_srt=None,
+        transcript_en_path=None,
+        transcript_cz_path=None,
+        en_vtt=str(vtt),
+    )
+    assert len(segments) == 2
+    assert segments[0].start == pytest.approx(1.0)
+    assert segments[0].end == pytest.approx(9.0)
+    assert segments[1].start == pytest.approx(9.0)
+    assert segments[1].end == pytest.approx(13.0)
+    assert all("<00:" not in seg.source_text for seg in segments)
+    assert all("display SRT" not in seg.source_text for seg in segments)
+
+
+def test_czech_srt_stays_authoritative_with_vtt(tmp_path: Path) -> None:
+    cz = tmp_path / "cz.srt"
+    cz.write_text(
+        "1\n00:00:02,000 --> 00:00:05,000\nPřesná česká věta.\n",
+        encoding="utf-8",
+    )
+    vtt = tmp_path / "en.vtt"
+    vtt.write_text(
+        "WEBVTT\n\n00:00:02.000 --> 00:00:05.000\n"
+        "Hello<00:00:03.000> there.\n",
+        encoding="utf-8",
+    )
+    pipe = DubberPipeline(api_key="", text_model="gpt-5.6-luna")
+    segments, _ = pipe.prepare(
+        en_srt="",
+        cz_srt=str(cz),
+        transcript_en_path=None,
+        transcript_cz_path=None,
+        en_vtt=str(vtt),
+    )
+    assert len(segments) == 1
+    assert segments[0].czech_text == "Přesná česká věta."
+    assert segments[0].locked_text is True
+    assert segments[0].source_text == "Hello there."
