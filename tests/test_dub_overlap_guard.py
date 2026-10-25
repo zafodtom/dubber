@@ -1,0 +1,57 @@
+"""Collision planner regression tests; do not require XTTS or generated speech."""
+import pytest
+
+from dubber.media import plan_dub_timing
+
+
+def _assert_no_overlap(positions, factors, durations):
+    for i in range(1, len(positions)):
+        assert positions[i - 1] + durations[i - 1] / factors[i - 1] <= positions[i] + 1e-6
+
+
+def test_no_collision_keeps_original_starts_and_speed():
+    pos, speeds, warnings = plan_dub_timing([1.0, 4.0], [1.0, 1.0])
+    assert pos == [1.0, 4.0]
+    assert speeds == [1.0, 1.0]
+    assert warnings == []
+
+
+def test_short_overlap_shared_between_adjacent_speech():
+    durations = [3.2, 2.0]
+    pos, speeds, warnings = plan_dub_timing([10.0, 13.0], durations)
+    _assert_no_overlap(pos, speeds, durations)
+    assert 9.75 <= pos[0] <= 10.0
+    assert 13.0 <= pos[1] <= 13.25
+    assert speeds == [1.0, 1.0]
+    assert warnings
+
+
+def test_medium_overlap_adds_bounded_tempo_without_trimming():
+    durations = [4.0, 2.0]
+    pos, speeds, warnings = plan_dub_timing([10.0, 13.3], durations)
+    _assert_no_overlap(pos, speeds, durations)
+    assert 1.0 < speeds[0] <= 1.08
+    assert warnings
+
+
+def test_severe_overlap_never_overlaps_or_cuts_audio():
+    durations = [8.0, 5.0]
+    pos, speeds, warnings = plan_dub_timing([10.0, 13.0], durations)
+    _assert_no_overlap(pos, speeds, durations)
+    assert speeds[0] <= 1.08
+    assert pos[1] > 13.25
+    assert any("nad běžný limit" in message for message in warnings)
+
+
+def test_three_collisions_do_not_reintroduce_previous_overlap():
+    durations = [3.0, 3.0, 3.0]
+    pos, speeds, warnings = plan_dub_timing([10.0, 12.5, 15.0], durations)
+    _assert_no_overlap(pos, speeds, durations)
+    assert len(warnings) == 2
+
+
+def test_bad_lengths_rejected():
+    with pytest.raises(ValueError):
+        plan_dub_timing([1.0], [0.0])
+    with pytest.raises(ValueError):
+        plan_dub_timing([1.0], [])
