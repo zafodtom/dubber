@@ -108,7 +108,7 @@ class Worker(QObject):
                 return
 
             if self.mode == "xtts_test":
-                profiles = XttsProfileStore().load()
+                profiles = XttsProfileStore().available()
                 output = Path(tempfile.gettempdir()) / "dubber_xtts_voice_test.wav"
                 with XttsSession(
                     home=p["xtts_home"],
@@ -893,7 +893,7 @@ class MainWindow(QMainWindow):
     def _refresh_profiles(self) -> None:
         current = self.xtts_profile.currentText() if hasattr(self, "xtts_profile") else ""
         wanted = current or getattr(self, "_saved_xtts_profile", "")
-        profiles = self.profile_store.load()
+        profiles = self.profile_store.available()
         self.xtts_profile.blockSignals(True)
         self.xtts_profile.clear()
         self.xtts_profile.addItems(sorted(profiles))
@@ -918,7 +918,7 @@ class MainWindow(QMainWindow):
         if not ok or not name.strip():
             return
         name = name.strip()
-        if name in self.profile_store.load():
+        if name in self.profile_store.available():
             QMessageBox.warning(self, APP_NAME, "Tento název hlasu již existuje. Zvolte jiný.")
             return
 
@@ -959,7 +959,7 @@ class MainWindow(QMainWindow):
 
     def _edit_xtts_profile(self) -> None:
         name = self.xtts_profile.currentText()
-        profiles = self.profile_store.load()
+        profiles = self.profile_store.available()
         profile = profiles.get(name)
         if profile is None:
             QMessageBox.information(self, APP_NAME, "Nejdřív vyberte XTTS hlasový profil.")
@@ -1017,7 +1017,7 @@ class MainWindow(QMainWindow):
         name = self.xtts_profile.currentText()
         if not name:
             return
-        if self.profile_store.load()[name].builtin_speaker:
+        if self.profile_store.available()[name].builtin_speaker:
             QMessageBox.information(self, APP_NAME, "Vestavěný hlas Coqui nelze odebrat.")
             return
         if QMessageBox.question(
@@ -1085,7 +1085,7 @@ class MainWindow(QMainWindow):
 
     def _fill_table(self, segments: list[dict]) -> None:
         self.segments = segments
-        profiles = sorted(self.profile_store.load())
+        profiles = sorted(self.profile_store.available())
         self.table.setRowCount(len(segments))
         for row, s in enumerate(segments):
             vals = [
