@@ -34,6 +34,8 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
     assert abs(window.xtts_speed.value() - 1.08) < 0.001
     assert window.xtts_compact_pauses.isChecked()
     assert window.match_srt_duration.isChecked()
+    assert window.natural_voice_mode.isChecked()
+    assert window._params()["natural_voice_mode"] is True
     assert not window.adapt_czech_timing.isChecked()
     assert not window.ai_directing.isChecked()
     assert window.loudness_match.isChecked()
