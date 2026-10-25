@@ -254,6 +254,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Dubber – český AI dabing")
         self.resize(1260, 880)
         self.segments: list[dict] = []
+        self._imported_scenario = False
         self.thread: QThread | None = None
         self.worker: Worker | None = None
         self.queue_jobs: list[dict] = []
@@ -1141,6 +1142,7 @@ class MainWindow(QMainWindow):
         self.cz_srt.setText("")
         self.adapt_czech_timing.setChecked(False)
         self._fill_table(data["segments"])
+        self._imported_scenario = True
         self.tabs.setCurrentIndex(1)
         self._log(
             f"Český scénář načten: {len(self.segments)} replik. "
@@ -1189,6 +1191,11 @@ class MainWindow(QMainWindow):
     def _start(self, mode: str, force_segment_ids: set[str] | None = None) -> None:
         if self.thread and self.thread.isRunning():
             return
+        # An imported Czech script is authoritative even when the user clicks
+        # the large automatic button. Explicitly preparing new text clears it.
+        if mode == "full" and self._imported_scenario and self.segments:
+            self._log("Načtený český scénář: spouštím pouze render bez nového překladu.")
+            mode = "render"
         if not self._validate(mode):
             return
         self._save_settings()
@@ -1259,6 +1266,7 @@ class MainWindow(QMainWindow):
     @Slot(object, str)
     def _on_prepared(self, segments: object, instruction: str) -> None:
         if self.queue_current_index is None:
+            self._imported_scenario = False
             self._fill_table(list(segments))
             self._log(f"Scénář připraven: {len(self.segments)} segmentů.")
         else:
