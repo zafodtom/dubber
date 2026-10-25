@@ -158,6 +158,7 @@ class Worker(QObject):
                     p.get("cz_srt") or None,
                     p.get("transcript_en") or None,
                     p.get("transcript_cz") or None,
+                    en_vtt=p.get("en_vtt") or None,
                 )
                 if self.mode == "prepare":
                     self.prepared.emit([asdict(s) for s in segments], instruction)
@@ -279,20 +280,23 @@ class MainWindow(QMainWindow):
         input_tab.setWidget(input_content)
 
         self.video = FileRow("file", "Video (*.mp4 *.mkv *.mov *.avi);;Všechny soubory (*)")
-        self.en_srt = FileRow("file", "Titulky (*.srt);;Všechny soubory (*)")
+        self.en_srt = FileRow("file", "Titulky (*.srt);;Všechny soubory (*)", optional=True)
+        self.en_vtt = FileRow("file", "Descript WebVTT (*.vtt);;Všechny soubory (*)", optional=True)
         self.cz_srt = FileRow("file", "Titulky (*.srt);;Všechny soubory (*)", optional=True)
         self.tr_en = FileRow("file", "Transcript (*.docx *.txt);;Všechny soubory (*)", optional=True)
         self.tr_cz = FileRow("file", "Transcript (*.docx *.txt);;Všechny soubory (*)", optional=True)
         self.output = FileRow("dir", "", optional=False)
         form.addRow("Video *", self.video)
         form.addRow("České SRT (preferované)", self.cz_srt)
-        form.addRow("Anglické SRT (pokud chybí CZ)", self.en_srt)
+        form.addRow("Descript EN VTT (přesnější časování)", self.en_vtt)
+        form.addRow("Anglické SRT (záložní vstup)", self.en_srt)
         form.addRow("EN transcript (volitelný)", self.tr_en)
         form.addRow("CZ transcript (volitelný)", self.tr_cz)
         subtitle_info = QLabel(
-            "Stačí jedno SRT: pokud je zadané CZ, použije se jeho přesný text i timing, EN ani OpenAI API nejsou potřeba. "
-            "Pokud CZ chybí, použije se EN SRT a Dubber vytvoří český překlad. "
-            "Když jsou zadané oba soubory, CZ má přednost a EN slouží jen jako kontext."
+            "Priorita: CZ SRT = přesný český text a časování (bez nutnosti OpenAI); "
+            "jinak Descript EN VTT = časování po slovech a překlad EN→CZ; "
+            "jinak EN SRT = běžný překlad. VTT má přednost před EN SRT. "
+            "TXT/DOCX transcript je jen doplňkový kontext; časové značky v něm nejsou potřeba."
         )
         subtitle_info.setWordWrap(True)
         form.addRow("Logika titulků", subtitle_info)
@@ -494,14 +498,14 @@ class MainWindow(QMainWindow):
         queue_info.setWordWrap(True)
         queue_lay.addWidget(queue_info)
 
-        self.queue_table = QTableWidget(0, 7)
+        self.queue_table = QTableWidget(0, 8)
         self.queue_table.setHorizontalHeaderLabels([
-            "Stav", "Video", "CZ SRT", "EN SRT", "XTTS profil", "Rozsah", "Výstup",
+            "Stav", "Video", "CZ SRT", "EN VTT", "EN SRT", "XTTS profil", "Rozsah", "Výstup",
         ])
         qhdr = self.queue_table.horizontalHeader()
         qhdr.setSectionResizeMode(QHeaderView.ResizeToContents)
         qhdr.setSectionResizeMode(1, QHeaderView.Stretch)
-        qhdr.setSectionResizeMode(6, QHeaderView.Stretch)
+        qhdr.setSectionResizeMode(7, QHeaderView.Stretch)
         self.queue_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.queue_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         queue_lay.addWidget(self.queue_table, 1)
@@ -634,6 +638,7 @@ class MainWindow(QMainWindow):
         return {
             "video": self.video.text(),
             "en_srt": self.en_srt.text(),
+            "en_vtt": self.en_vtt.text(),
             "cz_srt": self.cz_srt.text(),
             "transcript_en": self.tr_en.text(),
             "transcript_cz": self.tr_cz.text(),
@@ -665,9 +670,9 @@ class MainWindow(QMainWindow):
         required: list[tuple[str, str]] = []
 
         if mode in {"prepare", "full"}:
-            if not p.get("cz_srt") and not p.get("en_srt"):
-                required.append(("CZ nebo EN SRT", ""))
-            if not p.get("cz_srt") and p.get("en_srt") and not p.get("api_key"):
+            if not p.get("cz_srt") and not p.get("en_vtt") and not p.get("en_srt"):
+                required.append(("CZ SRT, EN VTT nebo EN SRT", ""))
+            if not p.get("cz_srt") and (p.get("en_vtt") or p.get("en_srt")) and not p.get("api_key"):
                 required.append(("OpenAI API key pro EN→CZ překlad", str(p.get("api_key") or "")))
 
         if p.get("adapt_czech_timing") and not p.get("api_key"):
@@ -685,6 +690,7 @@ class MainWindow(QMainWindow):
         for name, value in [
             ("Video", str(p.get("video") or "")),
             ("Anglické SRT", str(p.get("en_srt") or "")),
+            ("Descript VTT", str(p.get("en_vtt") or "")),
             ("České SRT", str(p.get("cz_srt") or "")),
         ]:
             if value and not Path(value).exists():
@@ -709,6 +715,7 @@ class MainWindow(QMainWindow):
                 str(job.get("status") or "Čeká"),
                 Path(str(p.get("video") or "")).name,
                 Path(str(p.get("cz_srt") or "")).name if p.get("cz_srt") else "",
+                Path(str(p.get("en_vtt") or "")).name if p.get("en_vtt") else "",
                 Path(str(p.get("en_srt") or "")).name if p.get("en_srt") else "",
                 str(p.get("xtts_profile") or ""),
                 f"Prvních {p['segment_limit']}" if p.get("segment_limit") else "Celé video",
