@@ -185,7 +185,7 @@ class FileRow(QWidget):
         super().__init__()
         self.mode, self.filt, self.optional = mode, filt, optional
         self.edit = QLineEdit()
-        self.edit.textChanged.connect(self.changed.emit)
+        self.edit.textChanged.connect(lambda _text: self.changed.emit())
         btn = QPushButton("…")
         btn.setFixedWidth(36)
         btn.clicked.connect(self.browse)
