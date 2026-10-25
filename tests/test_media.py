@@ -12,6 +12,7 @@ from dubber.media import (
     measure_integrated_lufs,
     mux_video_dual_audio,
     mux_video_mixed,
+    mux_video_three_audio,
     polish_xtts_audio,
     soften_xtts_tail,
     transfer_source_pause_rhythm,
@@ -341,3 +342,32 @@ def test_pause_rhythm_preserves_original_pause_waveform_edges(tmp_path: Path) ->
     # Only inserted silence may increase duration; existing spoken/pause audio
     # must not be removed or shortened.
     assert after - before <= 0.31
+
+
+
+def test_three_audio_mux_has_original_czech_and_mix_tracks(tmp_path: Path) -> None:
+    video = tmp_path / "source_three.mp4"
+    dub = tmp_path / "dub_three.wav"
+    mixed = tmp_path / "mix_three.wav"
+    output = tmp_path / "three_tracks.mp4"
+
+    _source_video_with_audio(video, 2.0)
+    _write_tone(dub, 1.8)
+    _write_tone(mixed, 2.0)
+
+    mux_video_three_audio(video, dub, mixed, output, timeout_seconds=30)
+    assert output.exists()
+
+    probe = subprocess.run(
+        [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(output)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    info = (probe.stderr or "") + "\n" + (probe.stdout or "")
+    assert info.count("Audio:") >= 3
+    assert "Original" in info
+    assert "Český dabing" in info
+    assert "Český mix" in info
