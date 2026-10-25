@@ -717,3 +717,34 @@ def test_support_files_include_only_czech_srt(tmp_path, monkeypatch) -> None:
     assert subtitles.is_file()
     assert "České titulky." in subtitles.read_text(encoding="utf-8-sig")
     assert not any(path.name.endswith("_EN_dubbing.srt") for path in tmp_path.iterdir())
+
+
+
+def test_render_logs_read_only_timing_diagnostics(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    messages: list[str] = []
+    pipe = DubberPipeline(
+        api_key="",
+        text_model="gpt-5.6-luna",
+        xtts_default_profile="Female 1",
+        cache_enabled=False,
+        log=messages.append,
+    )
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: _FakeXtts())
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[_segment()],
+        voice_instruction="",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+        save_support_files=False,
+    )
+    diag = [line for line in messages if "DIAG 1/1" in line]
+    assert len(diag) == 1
+    assert "SRT=" in diag[0]
+    assert "XTTS raw=" in diag[0]
+    assert "vybraný take=" in diag[0]
+    assert "pauzy odebráno=" in diag[0]
+    assert "přidáno=" in diag[0]
+    assert "atempo=" in diag[0]
+    assert "nástup řeči=" in diag[0]
