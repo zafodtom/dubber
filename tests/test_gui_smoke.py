@@ -1,7 +1,7 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QScrollArea
+from PySide6.QtWidgets import QApplication, QFileDialog, QScrollArea
 
 from dubber.gui import MainWindow
 
@@ -100,6 +100,40 @@ def test_ai_directing_explicit_saved_preference_is_preserved(tmp_path, monkeypat
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
     assert window.ai_directing.isChecked()
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_imported_scenario_can_render_without_translation(tmp_path, monkeypatch) -> None:
+    from dubber.scenario import write_scenario
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"video")
+    scenario_path = tmp_path / "script.json"
+    write_scenario(scenario_path, str(video), [{
+        "id": "001", "start": 0.0, "end": 2.0,
+        "source_text": "Hi", "czech_text": "Ahoj",
+        "draft_czech": "Ahoj",
+    }])
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.en_vtt.setText("old.vtt")
+    window.adapt_czech_timing.setChecked(True)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName",
+        lambda *args, **kwargs: (str(scenario_path), "json")
+    )
+    window._load_scenario()
+    assert window.video.text() == str(video)
+    assert window.table.item(0, 4).text() == "Ahoj"
+    assert not window.en_vtt.text()
+    assert not window.adapt_czech_timing.isChecked()
+    assert not window._params()["en_srt"]
+    assert window._table_to_segments()[0]["czech_text"] == "Ahoj"
     window.close()
     window.deleteLater()
     app.processEvents()
