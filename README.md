@@ -225,3 +225,27 @@ nebo chybí API klíč, aplikace běží bez této fáze.
 U neobvykle dlouhých krátkých XTTS reakcí se Dubber po standardním pokusu
 může pokusit o odlišné generování s alternativním seedem. První standardní
 seed a jeho cache zůstávají kompatibilní se staršími projekty.
+
+
+### Opakovatelné porovnávání hlasu a algoritmů
+
+Po volbě **Připravit texty a styl hlasu** lze na záložce Dabingový scénář
+použít **Uložit český scénář…**. Soubor JSON obsahuje české formulace,
+časové intervaly a případná přiřazení XTTS profilů, nikoli staré WAV soubory
+nebo cache klíče. Přes **Načíst český scénář…** jej lze znovu použít a
+stisknout **Vytvořit hotové video**; nová fáze EN→CZ překladu se nespustí.
+Při načtení se také vypne volitelná textová adaptace, aby se znění neměnilo.
+Srovnávací render lze opakovat s jiným hlasovým profilem nebo nastavením
+XTTS při zachování stejného scénáře. Automatický režim „Spustit vše“
+nadále připravuje nový překlad.
+
+Experimentální AI režie je u nových nastavení vypnutá. Pokud byla uživatelem
+dříve explicitně zapnuta a uložena, aplikace jeho volbu respektuje.
+
+Pro XTTS take se nově kontroluje izolovaný hlasitý zvuk na konci po delší
+pauze. Podezřelý take je penalizován a Dubber zkusí alternativní seed;
+heuristika nedokáže spolehlivě rozlišit každou vokalizaci od záměrné řeči.
+Finální zrychlení má nově výchozí limit 1,25× (při dříve uložené hodnotě
+se použije zvolený limit). Při nedostatku času se řeč kvůli kvalitě může
+překrýt s další replikou; diagnostika na to upozorní. To je vhodné řešit
+úpravou české formulace nebo časování, ne automatickým zrychlením 2×.
