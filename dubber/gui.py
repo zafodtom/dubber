@@ -1109,22 +1109,28 @@ class MainWindow(QMainWindow):
         self.worker.finished.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
         self.worker.cancelled.connect(self._on_cancelled)
-        self.worker.done.connect(self._thread_done)
         self.worker.done.connect(self.thread.quit)
+        self.thread.finished.connect(self._thread_done)
         self.thread.finished.connect(self.thread.deleteLater)
 
     def _cancel(self) -> None:
+        if self.queue_active:
+            self.queue_stop_requested = True
         if self.worker is not None:
             self.worker.cancel()
 
     @Slot(object, str)
     def _on_prepared(self, segments: object, instruction: str) -> None:
-        self._fill_table(list(segments))
-        self._log(f"Scénář připraven: {len(self.segments)} segmentů.")
+        if self.queue_current_index is None:
+            self._fill_table(list(segments))
+            self._log(f"Scénář připraven: {len(self.segments)} segmentů.")
+        else:
+            self._log(f"Fronta: scénář připraven ({len(list(segments))} segmentů).")
 
     @Slot(object)
     def _on_segments_updated(self, segments: object) -> None:
-        self._fill_table(list(segments))
+        if self.queue_current_index is None:
+            self._fill_table(list(segments))
 
     @Slot(object)
     def _on_finished(self, result: object) -> None:
@@ -1145,6 +1151,19 @@ class MainWindow(QMainWindow):
 
         text = "\n".join(f"{k}: {v}" for k, v in files.items())
         self._log("Výstupy:\n" + text)
+
+        if self.queue_current_index is not None:
+            idx = self.queue_current_index
+            if 0 <= idx < len(self.queue_jobs):
+                self.queue_jobs[idx]["status"] = "Hotovo"
+                self.queue_jobs[idx]["result"] = files
+                self._queue_refresh_table()
+                self._log(
+                    f"Fronta {idx + 1}/{len(self.queue_jobs)} hotovo: "
+                    f"{Path(self.queue_jobs[idx]['params']['video']).name}"
+                )
+            return
+
         QMessageBox.information(self, APP_NAME, "Dabing je hotový.\n\n" + text)
 
     @Slot(str)
@@ -1153,6 +1172,17 @@ class MainWindow(QMainWindow):
             self._xtts_error_active = True
             self.xtts_status.setText("chyba — podrobnosti v logu")
         self._log(detail)
+        if self.queue_current_index is not None:
+            idx = self.queue_current_index
+            if 0 <= idx < len(self.queue_jobs):
+                self.queue_jobs[idx]["status"] = "Chyba"
+                self.queue_jobs[idx]["error"] = detail[-1800:]
+                self._queue_refresh_table()
+                self._log(
+                    f"Fronta {idx + 1}/{len(self.queue_jobs)}: chyba, pokračuji další položkou."
+                )
+            return
+
         QMessageBox.critical(
             self,
             APP_NAME,
@@ -1162,6 +1192,14 @@ class MainWindow(QMainWindow):
     @Slot(str)
     def _on_cancelled(self, detail: str) -> None:
         self._log(detail)
+        if self.queue_current_index is not None:
+            idx = self.queue_current_index
+            if 0 <= idx < len(self.queue_jobs):
+                self.queue_jobs[idx]["status"] = "Přerušeno"
+                self._queue_refresh_table()
+            self.queue_stop_requested = True
+            return
+
         QMessageBox.information(
             self,
             APP_NAME,
@@ -1170,12 +1208,31 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _thread_done(self) -> None:
+        was_queue = self.queue_current_index is not None
         self.progress.setRange(0, 100)
-        self._set_busy(False)
         self.worker = None
         self.thread = None
+        self.queue_current_index = None
+
         if not self._xtts_error_active:
             self._refresh_xtts_status()
+
+        if was_queue and self.queue_active:
+            if self.queue_stop_requested:
+                self.queue_active = False
+                self._set_busy(False)
+                self._queue_refresh_table()
+                self._log("Fronta zastavena.")
+            else:
+                # Keep the application in batch mode and start the next snapshot
+                # only after the previous QThread has fully terminated.
+                self._set_busy(False)
+                self._queue_refresh_table()
+                QTimer.singleShot(0, self._queue_run_next)
+            return
+
+        self._set_busy(False)
+        self._queue_refresh_table()
 
     def _set_busy(self, busy: bool) -> None:
         for w in (
@@ -1185,6 +1242,14 @@ class MainWindow(QMainWindow):
         ):
             w.setEnabled(not busy)
         self.cancel_btn.setEnabled(busy)
+        if hasattr(self, "queue_start_btn"):
+            self.queue_add_btn.setEnabled(not busy and not self.queue_active)
+            self.queue_remove_btn.setEnabled(not busy and not self.queue_active and bool(self.queue_jobs))
+            self.queue_clear_btn.setEnabled(not busy and not self.queue_active and bool(self.queue_jobs))
+            self.queue_start_btn.setEnabled(
+                not busy and not self.queue_active and bool(self.queue_jobs)
+            )
+            self.queue_stop_btn.setEnabled(self.queue_active)
         self.status.setText("Pracuji…" if busy else "Připraveno.")
 
     @Slot(str)
