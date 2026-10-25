@@ -9,6 +9,7 @@ from dubber.media import (
     change_tempo,
     ffmpeg_exe,
     match_dub_loudness_to_original,
+    natural_slowdown_factor,
     measure_integrated_lufs,
     mux_video_dual_audio,
     mux_video_mixed,
@@ -371,3 +372,11 @@ def test_three_audio_mux_has_original_czech_and_mix_tracks(tmp_path: Path) -> No
     assert "Original" in info
     assert "Český dabing" in info
     assert "Český mix" in info
+
+
+def test_natural_slowdown_is_bounded_and_never_speeds_up() -> None:
+    assert natural_slowdown_factor(3.53, 7.60) == 0.84
+    assert 0.84 < natural_slowdown_factor(3.5, 4.0) <= 1.0
+    assert natural_slowdown_factor(3.8, 4.0) == 1.0
+    assert natural_slowdown_factor(5.0, 4.0) == 1.0
+    assert natural_slowdown_factor(0.0, 4.0) == 1.0
