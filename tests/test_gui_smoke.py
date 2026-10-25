@@ -37,7 +37,7 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
     assert not window.adapt_czech_timing.isChecked()
     assert window.loudness_match.isChecked()
     assert abs(window.loudness_offset_lu.value()) < 0.001
-    assert window.queue_table.columnCount() == 6
+    assert window.queue_table.columnCount() == 7
     assert not window.queue_jobs
     assert not window.queue_start_btn.isEnabled()
     window.close()
