@@ -16,6 +16,7 @@ from .media import (
     build_mixed_track,
     change_tempo,
     detect_speech_onset,
+    detect_xtts_tail_burst,
     match_dub_loudness_to_original,
     natural_slowdown_factor,
     polish_xtts_audio,
@@ -450,7 +451,14 @@ class DubberPipeline:
                                     )
 
                             ratio = duration / available
-                            error = abs(1.0 - ratio)
+                            tail_burst = detect_xtts_tail_burst(trimmed)
+                            # Naturalness outweighs a cosmetically perfect time fit.
+                            error = abs(1.0 - ratio) + (0.65 if tail_burst else 0.0)
+                            if tail_burst:
+                                self.log(
+                                    "  KONTROLA XTTS: podezřelá oddělená vokalizace na konci; "
+                                    "upřednostním čistý take."
+                                )
                             self.log(
                                 f"  Take {attempt + 1}: speed={native_speed:.3f}× | "
                                 f"audio={duration:.2f} s | cíl={available:.2f} s | "
@@ -500,6 +508,13 @@ class DubberPipeline:
                                     native_speed = max(0.85, min(1.15,
                                         self.xtts_speed * self._delivery_speed_factor(seg)))
                                     continue
+
+                            # Regenerate a suspect tail once with a different,
+                            # deterministically cached seed, even if timing fits.
+                            if tail_burst and seed_variant == 0 and attempt < 3:
+                                seed_variant = 1
+                                self.log("  Opakuji XTTS s alternativním seedem kvůli konci repliky.")
+                                continue
 
                             # XTTS speed is not deterministic enough to act as a
                             # precise duration controller. Short takes are handled
