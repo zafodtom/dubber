@@ -78,3 +78,37 @@ def test_moss_synthesis_sends_existing_reference(tmp_path):
     assert request["reference"] == str(voice)
     assert request["text"] == "Dobrý den"
     assert result.provider_id == "moss"
+
+
+def test_reference_audio_uses_soundfile_tensor_path_without_torchcodec():
+    from contextlib import nullcontext
+    from dubber.moss_worker import encode_reference_with_soundfile
+
+    class FakeSamples:
+        shape = (24000, 1)
+
+        @property
+        def T(self):
+            return self
+
+        def copy(self):
+            return "transposed-samples"
+
+    calls = {}
+    class FakeProcessor:
+        def encode_audios_from_wav(self, wavs, sampling_rate):
+            calls["wavs"] = wavs
+            calls["rate"] = sampling_rate
+            return ["encoded-reference"]
+
+    fake_sf = SimpleNamespace(read=lambda path, **kwargs: (
+        FakeSamples(), 24000))
+    fake_torch = SimpleNamespace(
+        from_numpy=lambda array: ("tensor", array),
+        inference_mode=nullcontext,
+    )
+    result = encode_reference_with_soundfile(
+        FakeProcessor(), "profile.wav", fake_torch, fake_sf)
+    assert result == "encoded-reference"
+    assert calls["rate"] == 24000
+    assert calls["wavs"] == [("tensor", "transposed-samples")]
