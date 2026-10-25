@@ -40,7 +40,7 @@ def test_severe_overlap_never_overlaps_or_cuts_audio():
     _assert_no_overlap(pos, speeds, durations)
     assert speeds[0] <= 1.08
     assert pos[1] > 13.25
-    assert any("nad běžný limit" in message for message in warnings)
+    assert any("překročil běžný limit" in message for message in warnings)
 
 
 def test_three_collisions_do_not_reintroduce_previous_overlap():
