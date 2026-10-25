@@ -676,6 +676,58 @@ def test_timing_adaptation_does_not_rewrite_overlong_take(tmp_path, monkeypatch)
 
 
 
+
+
+def test_natural_voice_mode_preserves_take_without_pause_or_tempo_edits(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    import dubber.pipeline as pipeline_module
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Referenční XTTS režim nesmí měnit tempo ani pauzy.")
+
+    monkeypatch.setattr(pipeline_module, "change_tempo", forbidden)
+    monkeypatch.setattr(pipeline_module, "transfer_source_pause_rhythm", forbidden)
+    monkeypatch.setattr(pipeline_module, "polish_xtts_audio", forbidden)
+
+    class LongXtts(_FakeXtts):
+        def synthesize(self, text, output_wav, **kwargs):
+            self.counter["calls"] += 1
+            assert kwargs["speed"] == 1.0
+            _write_wav(Path(output_wav), 2.80)
+            return TTSTake(
+                text_match=True,
+                refusal=False,
+                provider_id="xtts",
+                model_id=self.model_id,
+                device="cpu",
+                generation_seconds=0.1,
+            )
+
+    calls = {"calls": 0}
+    pipe = DubberPipeline(
+        api_key="",
+        text_model="gpt-5.6-luna",
+        xtts_default_profile="Female 1",
+        natural_voice_mode=True,
+        match_srt_duration=True,
+        xtts_compact_pauses=True,
+        cache_enabled=False,
+    )
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: LongXtts(calls))
+    seg = _segment("Dlouhá přirozená replika.")
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[seg],
+        voice_instruction="",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+        generate_mixed=False,
+    )
+    assert calls["calls"] == 1
+    assert 2.78 <= seg.audio_duration <= 2.82
+    assert "Přirozený hlas přesahuje" in seg.timing_warning
+
+
 def test_video_only_mode_leaves_no_sidecar_files(tmp_path, monkeypatch) -> None:
     _patch_media(monkeypatch)
     pipe = DubberPipeline(
