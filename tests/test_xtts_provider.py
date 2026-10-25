@@ -650,6 +650,7 @@ def test_timing_adaptation_does_not_rewrite_overlong_take(tmp_path, monkeypatch)
         text_model="gpt-5.6-luna",
         xtts_default_profile="Female 1",
         adapt_czech_timing=True,
+        max_tempo_factor=1.25,
         cache_enabled=False,
     )
     monkeypatch.setattr(pipe, "_xtts_session", lambda: LongXtts())
@@ -671,7 +672,7 @@ def test_timing_adaptation_does_not_rewrite_overlong_take(tmp_path, monkeypatch)
 
     assert calls["count"] >= 1
     assert seg.czech_text == "Dlouhá replika."
-    assert 1.90 <= seg.audio_duration <= 2.10
+    # The final atempo is capped at 1.25x: 2.80 / 1.25 ≈ 2.24 s.\n    # Preserving intelligibility deliberately permits an overrun here.\n    assert 2.20 <= seg.audio_duration <= 2.26\n    assert "omezeno na 1.250×" in seg.timing_warning
 
 
 
