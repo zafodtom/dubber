@@ -229,7 +229,7 @@ class DubberPipeline:
             "profile": session.profile_identity(profile_name),
             "language": "cs",
             "speed": round(float(speed), 4),
-            "seed_variant": seed_variant,
+            **({"seed_variant": seed_variant} if seed_variant else {}),
         }
 
     def _synthesize_cached(
