@@ -4,9 +4,9 @@ Desktopová aplikace pro český AI dabing videa: **OpenAI pouze pro textový p�
 
 ## Co aplikace dělá
 
-1. načte video a alespoň jedno SRT,
+1. načte video a CZ SRT, Descript EN VTT nebo EN SRT,
 2. pokud je dodané CZ SRT, použije přesně jeho text i timing a OpenAI není potřeba,
-3. pokud CZ SRT chybí, použije EN SRT a OpenAI vytvoří český dabingový překlad,
+3. pokud CZ SRT chybí, preferuje Descript EN VTT s časováním textu; jinak použije EN SRT, a OpenAI vytvoří český dabingový překlad,
 4. hlas generuje **výhradně lokální Coqui XTTS-v2** z vybraného referenčního WAV profilu,
 5. pro každý segment zkusí až tři XTTS take a kalibruje nativní `speed` podle SRT okna,
 6. krátký hotový WAV se už uměle nezpomaluje; pokud je stále kratší, zbytek SRT okna zůstane tichý,
@@ -20,7 +20,7 @@ FFmpeg se nestahuje ručně – aplikace používá binárku z balíčku `imagei
 
 - Windows 10/11
 - Python 3.11+ (doporučeno 3.12/3.13)
-- OpenAI API key jen pokud se má překládat z EN SRT do češtiny
+- OpenAI API key jen pokud se má překládat z anglického VTT/SRT do češtiny
 - po stažení XTTS modelu lze hlasovou syntézu provozovat zcela lokálně
 
 ## Nejrychlejší spuštění
@@ -39,9 +39,10 @@ API key lze bezpečně uložit přes Python `keyring` do systémového úložiš
 Povinné:
 
 - video (`.mp4`, `.mkv`, `.mov`, `.avi`),
-- alespoň jedno SRT:
-  - **CZ SRT** – použije se přímo; EN ani OpenAI API key nejsou potřeba, nebo
-  - **EN SRT** – pokud CZ chybí, Dubber vytvoří český překlad přes OpenAI,
+- alespoň jeden časovaný podklad:
+  - **CZ SRT** – použije se přesně; EN ani OpenAI API key nejsou potřeba, nebo
+  - **Descript EN VTT** – preferovaný vstup pro překlad s vnitřním časováním slov, nebo
+  - **EN SRT** – záložní vstup pro překlad přes OpenAI,
 - XTTS hlasový profil,
 - výstupní složka.
 
@@ -49,7 +50,7 @@ OpenAI API key je povinný pouze při EN→CZ překladu.
 
 Volitelné:
 
-- druhé SRT – pokud jsou zadané CZ i EN, **CZ je autoritativní** pro text a timing a EN slouží jen jako kontext,
+- současné EN VTT a EN SRT – VTT má přednost; při zadaném CZ SRT slouží angličtina jen jako kontext,
 - anglický transcript `.docx/.txt`,
 - český transcript `.docx/.txt`.
 
@@ -66,12 +67,16 @@ CZ SRT existuje
 → použít přesný CZ text + přesný CZ start/end
 → EN SRT není povinné
 
-CZ SRT chybí, EN SRT existuje
-→ použít EN jako zdroj
+CZ SRT chybí, Descript EN VTT existuje
+→ načíst čistý text a vnitřní časové značky slov
+→ případně rozdělit dlouhé VTT bloky na přirozenější promluvy
 → OpenAI vytvoří český dabingový překlad
-→ překlad se snaží využít přibližně 85–100 % původního řečového okna
 
-CZ + EN existují
+CZ SRT chybí a VTT chybí, EN SRT existuje
+→ seskupit EN titulky do promluv jako dosud
+→ OpenAI vytvoří český dabingový překlad
+
+CZ SRT + EN VTT/SRT existují
 → CZ je autoritativní
 → EN pouze doplňkový kontext
 ```
@@ -126,7 +131,7 @@ Podrobná instalace, architektura, hardware a testování: [docs/XTTS.md](docs/X
 
 V záložce **Fronta** lze připravit více videí předem:
 
-1. nastav video, CZ/EN SRT, výstupní složku, XTTS profil a ostatní volby,
+1. nastav video, CZ SRT nebo Descript EN VTT / EN SRT, výstupní složku, XTTS profil a ostatní volby,
 2. klikni **Přidat aktuální nastavení do fronty**,
 3. změň vstupy pro další video a přidej další položku,
 4. klikni **Spustit frontu**.
