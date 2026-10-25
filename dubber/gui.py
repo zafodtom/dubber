@@ -12,7 +12,7 @@ from pathlib import Path
 import keyring
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
@@ -459,8 +459,8 @@ class MainWindow(QMainWindow):
         qhdr.setSectionResizeMode(QHeaderView.ResizeToContents)
         qhdr.setSectionResizeMode(1, QHeaderView.Stretch)
         qhdr.setSectionResizeMode(5, QHeaderView.Stretch)
-        self.queue_table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.queue_table.setSelectionMode(QTableWidget.ExtendedSelection)
+        self.queue_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.queue_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         queue_lay.addWidget(self.queue_table, 1)
 
         queue_actions = QHBoxLayout()
