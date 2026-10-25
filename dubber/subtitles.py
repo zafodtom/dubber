@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from html import unescape
 from pathlib import Path
 from docx import Document
 
@@ -151,3 +153,113 @@ def write_srt(path: str | Path, segments: list[DubbingSegment]) -> None:
     for i, s in enumerate(segments, 1):
         lines.extend([str(i), f"{seconds_to_ts(s.start)} --> {seconds_to_ts(s.end)}", s.czech_text, ""])
     Path(path).write_text("\n".join(lines), encoding="utf-8-sig")
+
+
+_VTT_INLINE_RE = re.compile(r"<(\d{2}:\d{2}:\d{2}\.\d{3})>")
+_VTT_TAG_RE = re.compile(r"</?[^>]+>")
+_VTT_SENTENCE_BREAK = re.compile(r"[.!?,;:][\"')\]]?$")
+
+
+@dataclass(frozen=True)
+class TimedChunk:
+    """Text between consecutive WebVTT karaoke timestamps, with its time span."""
+    cue_index: int
+    start: float
+    end: float
+    text: str
+
+
+def parse_descript_vtt(path: str | Path) -> tuple[list[SubtitleCue], list[TimedChunk]]:
+    """Read Descript WebVTT with inline word timing; never expose tags as speech."""
+    raw = read_text_file(path).replace("\r\n", "\n")
+    if not raw.lstrip("\ufeff \n").startswith("WEBVTT"):
+        raise ValueError("Soubor neobsahuje platnou hlavičku WEBVTT.")
+    cues: list[SubtitleCue] = []
+    chunks: list[TimedChunk] = []
+    for block in re.split(r"\n\s*\n", raw.strip()):
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if not lines or lines[0] in {"WEBVTT", "NOTE"} or lines[0].startswith(("NOTE ", "STYLE", "REGION")):
+            continue
+        time_i = next((i for i, line in enumerate(lines) if _TIME_RE.search(line)), None)
+        if time_i is None:
+            continue
+        match = _TIME_RE.search(lines[time_i])
+        assert match is not None
+        start, end = ts_to_seconds(match.group("a")), ts_to_seconds(match.group("b"))
+        if end <= start:
+            raise ValueError(f"VTT obsahuje neplatný časový úsek {start:.3f}–{end:.3f}.")
+        payload = " ".join(lines[time_i + 1:])
+        parts = _VTT_INLINE_RE.split(payload)
+        cursor = start
+        texts: list[str] = []
+        cue_index = len(cues)
+        for pos in range(0, len(parts), 2):
+            text = unescape(_VTT_TAG_RE.sub("", parts[pos])).strip()
+            next_time = ts_to_seconds(parts[pos + 1]) if pos + 1 < len(parts) else end
+            if next_time < cursor - 0.001 or next_time > end + 0.001:
+                raise ValueError("VTT obsahuje časovou značku mimo pořadí nebo mimo titulek.")
+            if text:
+                texts.append(text)
+                chunks.append(TimedChunk(cue_index, cursor, next_time, text))
+            cursor = next_time
+        clean = " ".join(texts).strip()
+        if clean:
+            cues.append(SubtitleCue(len(cues) + 1, start, end, clean))
+        # Empty cues contribute no segments.
+    if not cues:
+        raise ValueError("VTT neobsahuje žádné použitelné titulky.")
+    return cues, chunks
+
+
+def build_descript_vtt_segments(
+    cues: list[SubtitleCue],
+    chunks: list[TimedChunk],
+) -> list[DubbingSegment]:
+    """Split long VTT cues only at plausible utterance boundaries.
+
+    A punctuation boundary followed by a long timed span is a *candidate*
+    pause, not proof of silence. This affects only text segmentation; it never
+    stretches, shortens or offsets the original audio.
+    """
+    by_cue: dict[int, list[TimedChunk]] = {}
+    for chunk in chunks:
+        by_cue.setdefault(chunk.cue_index, []).append(chunk)
+    segments: list[DubbingSegment] = []
+
+    def append_segment(start: float, end: float, parts: list[str]) -> None:
+        value = " ".join(parts).strip()
+        if value and end > start:
+            segments.append(DubbingSegment(
+                id=f"{len(segments):03d}",
+                start=start,
+                end=end,
+                source_text=value,
+            ))
+
+    for cue_index, cue in enumerate(cues):
+        words = by_cue.get(cue_index, [])
+        if not words:
+            append_segment(cue.start, cue.end, [cue.text])
+            continue
+        pending: list[str] = []
+        segment_start = cue.start
+        for word_index, word in enumerate(words):
+            pending.append(word.text)
+            span = word.end - segment_start
+            remaining = cue.end - word.end
+            punct = bool(_VTT_SENTENCE_BREAK.search(word.text))
+            # The duration of a punctuated final word may include a real pause.
+            natural_pause = punct and word.end - word.start >= 0.65
+            long_phrase = span >= 10.0
+            should_split = (
+                remaining >= 1.50
+                and span >= 2.0
+                and ((natural_pause and span >= 3.0) or long_phrase)
+                and word_index < len(words) - 1
+            )
+            if should_split:
+                append_segment(segment_start, word.end, pending)
+                segment_start = word.end
+                pending = []
+        append_segment(segment_start, cue.end, pending)
+    return segments

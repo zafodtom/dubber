@@ -1,13 +1,14 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog, QScrollArea
 
 from dubber.gui import MainWindow
 
 
 def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
     window._fill_table([
@@ -24,13 +25,126 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
             "speed": 1.0,
         }
     ])
+    assert isinstance(window.tabs.widget(0), QScrollArea)
     assert window.table.rowCount() == 1
     assert window.table.item(0, 4).text() == "Ahoj."
-    assert window.tts_model.currentText() == "gpt-realtime-2.1-mini"
-    assert window.timing_mode.currentData() == "adaptive"
-    assert window.verify_tts_text.isChecked()
-    assert window.fallback_on_mismatch.isChecked()
-    assert window.fallback_tts_model.currentText() == "gpt-4o-mini-tts-2025-12-15"
+    assert not hasattr(window, "tts_provider")
+    assert not hasattr(window, "tts_model")
+    assert window.cache_enabled.isChecked()
+    assert abs(window.xtts_speed.value() - 1.08) < 0.001
+    assert window.xtts_compact_pauses.isChecked()
+    assert window.match_srt_duration.isChecked()
+    assert window.natural_voice_mode.isChecked()
+    assert window._params()["natural_voice_mode"] is True
+    assert not window.adapt_czech_timing.isChecked()
+    assert not window.ai_directing.isChecked()
+    assert window.loudness_match.isChecked()
+    assert abs(window.loudness_offset_lu.value()) < 0.001
+    assert window.queue_table.columnCount() == 8
+    assert hasattr(window, "en_vtt")
+    assert not window.queue_jobs
+    assert not window.queue_start_btn.isEnabled()
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+
+def test_queue_captures_snapshot_of_current_inputs(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+
+    video1 = tmp_path / "one.mp4"
+    video2 = tmp_path / "two.mp4"
+    cz1 = tmp_path / "one.cs.srt"
+    out = tmp_path / "out"
+    video1.write_bytes(b"video")
+    video2.write_bytes(b"video")
+    cz1.write_text("1\n00:00:00,000 --> 00:00:01,000\nAhoj.\n", encoding="utf-8")
+    out.mkdir()
+
+    if window.xtts_profile.findText("Queue Voice") < 0:
+        window.xtts_profile.addItem("Queue Voice")
+    window.xtts_profile.setCurrentText("Queue Voice")
+    window.video.setText(str(video1))
+    window.cz_srt.setText(str(cz1))
+    window.en_srt.setText("")
+    window.output.setText(str(out))
+
+    window._queue_add_current()
+    assert len(window.queue_jobs) == 1
+    assert window.queue_jobs[0]["params"]["video"] == str(video1)
+    assert window.queue_jobs[0]["params"]["xtts_profile"] == "Queue Voice"
+
+    window.video.setText(str(video2))
+    assert window.queue_jobs[0]["params"]["video"] == str(video1)
+    assert window.queue_table.item(0, 0).text() == "Čeká"
+
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_ai_directing_explicit_saved_preference_is_preserved(tmp_path, monkeypatch) -> None:
+    import json
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    settings_dir = tmp_path / "Dubber"
+    settings_dir.mkdir()
+    (settings_dir / "settings.json").write_text(
+        json.dumps({"ai_directing": True}), encoding="utf-8"
+    )
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    assert window.ai_directing.isChecked()
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_imported_scenario_can_render_without_translation(tmp_path, monkeypatch) -> None:
+    from dubber.scenario import write_scenario
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"video")
+    scenario_path = tmp_path / "script.json"
+    write_scenario(scenario_path, str(video), [{
+        "id": "001", "start": 0.0, "end": 2.0,
+        "source_text": "Hi", "czech_text": "Ahoj",
+        "draft_czech": "Ahoj",
+    }])
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.en_vtt.setText("old.vtt")
+    window.adapt_czech_timing.setChecked(True)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName",
+        lambda *args, **kwargs: (str(scenario_path), "json")
+    )
+    window._load_scenario()
+    assert window.video.text() == str(video)
+    assert window.table.item(0, 4).text() == "Ahoj"
+    assert not window.en_vtt.text()
+    assert not window.adapt_czech_timing.isChecked()
+    assert not window._params()["en_srt"]
+    assert window._table_to_segments()[0]["czech_text"] == "Ahoj"
+    dispatched = []
+    monkeypatch.setattr(window, "_validate", lambda mode: True)
+    monkeypatch.setattr(window, "_save_settings", lambda: None)
+    monkeypatch.setattr(
+        window, "_start_worker",
+        lambda mode, *args, **kwargs: dispatched.append(mode),
+    )
+    window._start("full")
+    assert dispatched == ["render"]  # Never silently retranslate an imported script.
     window.close()
     window.deleteLater()
     app.processEvents()

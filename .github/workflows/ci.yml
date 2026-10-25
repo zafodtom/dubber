@@ -1,11 +1,18 @@
 name: CI
 
+# Explicitly manual: local test_local.bat is the normal feedback loop.
 on:
-  push:
-    branches:
-      - feature/**
-  pull_request:
   workflow_dispatch:
+    inputs:
+      build_windows:
+        description: 'Build and upload Windows EXE after tests'
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: dubber-manual-ci
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -25,6 +32,7 @@ jobs:
         run: python -m pytest -q
 
   build-windows:
+    if: inputs.build_windows
     needs: test
     runs-on: windows-latest
     steps:
@@ -41,8 +49,16 @@ jobs:
           pyinstaller --noconfirm --clean --windowed --name Dubber
           --collect-all imageio_ffmpeg
           --collect-submodules keyring.backends
-          --collect-submodules websocket
+          --add-data "dubber/xtts_worker.py;dubber"
           app.py
+      - name: Verify XTTS worker is bundled
+        shell: pwsh
+        run: |
+          $worker = "dist/Dubber/_internal/dubber/xtts_worker.py"
+          if (-not (Test-Path $worker)) {
+            throw "XTTS worker is missing from PyInstaller output: $worker"
+          }
+          Write-Host "XTTS worker bundled: $worker"
       - name: Upload Windows build
         continue-on-error: true
         uses: actions/upload-artifact@v4

@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
+import math
 import queue
+import re
+import struct
 import shutil
 import subprocess
 import tempfile
@@ -49,6 +53,27 @@ def _run(args: list[str], timeout_seconds: int = 1800) -> None:
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "")[-5000:]
         raise MediaError(f"FFmpeg skončil chybou:\n{tail}")
+
+
+def _capture(args: list[str], timeout_seconds: int = 1800) -> tuple[str, str]:
+    cmd = [ffmpeg_exe(), "-hide_banner", "-nostdin", "-y", *args]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise MediaError(
+            f"FFmpeg se nedokončil do {timeout_seconds} s a byl ukončen."
+        ) from exc
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "")[-5000:]
+        raise MediaError(f"FFmpeg skončil chybou:\n{tail}")
+    return proc.stdout or "", proc.stderr or ""
 
 
 def _run_live(
@@ -171,9 +196,557 @@ def trim_edge_silence(src: str | Path, dst: str | Path) -> None:
     _run(["-i", str(src), "-af", filt, "-c:a", "pcm_s16le", str(dst)])
 
 
+def soften_xtts_tail(
+    src: str | Path,
+    dst: str | Path,
+    *,
+    tail_fade: float = 0.045,
+) -> None:
+    """Soften short XTTS decoder/vocoder tails without clipping the last word."""
+    tail_fade = max(0.01, min(0.12, float(tail_fade)))
+    filt = f"areverse,afade=t=in:d={tail_fade:.3f},areverse"
+    _run(["-i", str(src), "-af", filt, "-c:a", "pcm_s16le", str(dst)])
+
+
+def polish_xtts_audio(
+    src: str | Path,
+    dst: str | Path,
+    *,
+    pause_trigger: float = 0.28,
+    pause_keep: float = 0.12,
+    threshold_db: float = -50.0,
+) -> None:
+    """Tighten only pathological internal XTTS pauses.
+
+    Tail cleanup is handled separately so every XTTS take gets it, including
+    takes that are shorter than the target subtitle window.
+    """
+    pause_trigger = max(0.18, min(1.0, float(pause_trigger)))
+    pause_keep = max(0.05, min(pause_trigger, float(pause_keep)))
+    filt = (
+        "silenceremove="
+        f"stop_periods=-1:stop_duration={pause_trigger:.3f}:"
+        f"stop_threshold={threshold_db:.1f}dB:stop_silence={pause_keep:.3f}:detection=rms"
+    )
+    _run(["-i", str(src), "-af", filt, "-c:a", "pcm_s16le", str(dst)])
+
+
+def natural_slowdown_factor(duration: float, available: float) -> float:
+    """Gentle, bounded tempo reduction for an undersized Czech utterance.
+
+    A full fit to a long subtitle window sounds artificial. At most 16 %
+    slowdown is applied and remaining source pauses are handled separately.
+    """
+    if duration <= 0 or available <= 0 or duration >= available * 0.88:
+        return 1.0
+    return max(0.84, min(1.0, duration / (available * 0.88)))
+
+
+def bounded_tempo_factor(duration: float, available: float, maximum: float) -> tuple[float, bool]:
+    """Never demand an accelerated delivery beyond the user's quality cap."""
+    if duration <= 0 or available <= 0 or maximum < 1.0:
+        raise ValueError("Neplatné parametry časování.")
+    required = duration / available
+    return min(max(1.0, required), maximum), required > maximum
+
+
 def change_tempo(src: str | Path, dst: str | Path, factor: float) -> None:
     factor = max(0.5, min(100.0, factor))
     _run(["-i", str(src), "-af", f"atempo={factor:.8f}", "-c:a", "pcm_s16le", str(dst)])
+
+
+def extract_audio_window(
+    source: str | Path,
+    start: float,
+    end: float,
+    output_wav: str | Path,
+) -> None:
+    """Extract one source speech window as mono PCM 24 kHz."""
+    duration = max(0.05, float(end) - float(start))
+    _run([
+        "-ss", f"{max(0.0, float(start)):.6f}",
+        "-t", f"{duration:.6f}",
+        "-i", str(source),
+        "-vn", "-ac", "1", "-ar", "24000",
+        "-c:a", "pcm_s16le",
+        str(output_wav),
+    ])
+
+
+def _read_pcm16_mono(path: str | Path) -> tuple[int, list[int]]:
+    with wave.open(str(path), "rb") as w:
+        if w.getnchannels() != 1 or w.getsampwidth() != 2:
+            raise MediaError(f"Interní analýza očekává mono PCM16 WAV: {path}")
+        rate = w.getframerate()
+        raw = w.readframes(w.getnframes())
+    if not raw:
+        return rate, []
+    return rate, list(struct.unpack(f"<{len(raw) // 2}h", raw))
+
+
+def _write_pcm16_mono(path: str | Path, rate: int, samples: list[int]) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    clipped = [max(-32768, min(32767, int(v))) for v in samples]
+    raw = struct.pack(f"<{len(clipped)}h", *clipped) if clipped else b""
+    with wave.open(str(p), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(raw)
+
+
+def _rms_dbfs(samples: list[int]) -> float:
+    if not samples:
+        return -120.0
+    mean_square = sum(float(v) * float(v) for v in samples) / len(samples)
+    if mean_square <= 1e-9:
+        return -120.0
+    rms = math.sqrt(mean_square)
+    return 20.0 * math.log10(max(rms, 1e-9) / 32768.0)
+
+
+def _frame_levels_db(path: str | Path, frame_ms: float = 10.0) -> tuple[int, list[int], int, list[float]]:
+    rate, samples = _read_pcm16_mono(path)
+    frame = max(1, int(rate * frame_ms / 1000.0))
+    levels: list[float] = []
+    for pos in range(0, len(samples), frame):
+        levels.append(_rms_dbfs(samples[pos:pos + frame]))
+    return rate, samples, frame, levels
+
+
+def detect_xtts_tail_burst(
+    wav_path: str | Path,
+    *,
+    frame_ms: float = 10.0,
+) -> bool:
+    """Flag an isolated, speech-level tail after a long quiet gap.
+
+    This is a conservative heuristic, not speech recognition: a flagged take
+    is a regeneration candidate, never automatically clipped.
+    """
+    rate, samples, frame, levels = _frame_levels_db(wav_path, frame_ms=frame_ms)
+    if not samples or len(levels) < 35:
+        return False
+    frame_seconds = frame / rate
+    last_frames = max(1, int(0.75 / frame_seconds))
+    quiet_frames = max(1, int(0.18 / frame_seconds))
+    burst_frames = max(1, int(0.08 / frame_seconds))
+    # Relative threshold tolerates both quiet and loud voice profiles.
+    speech_level = sorted(levels)[int(len(levels) * 0.80)]
+    loud = max(-42.0, speech_level - 10.0)
+    quiet = min(-48.0, loud - 14.0)
+    start = max(quiet_frames, len(levels) - last_frames)
+    for i in range(start, len(levels) - burst_frames + 1):
+        if not all(v <= quiet for v in levels[i - quiet_frames:i]):
+            continue
+        if not all(v >= loud for v in levels[i:i + burst_frames]):
+            continue
+        # There must have been real speech BEFORE the suspicious gap.
+        if any(v >= loud for v in levels[:i - quiet_frames]):
+            return True
+    return False
+
+
+def _adaptive_threshold_db(levels: list[float]) -> float:
+    useful = sorted(v for v in levels if math.isfinite(v))
+    if not useful:
+        return -45.0
+    lo = useful[max(0, min(len(useful) - 1, int(len(useful) * 0.20)))]
+    hi = useful[max(0, min(len(useful) - 1, int(len(useful) * 0.80)))]
+    threshold = lo + 0.38 * (hi - lo)
+    return max(-50.0, min(-24.0, threshold))
+
+
+def detect_speech_onset(
+    wav_path: str | Path,
+    *,
+    frame_ms: float = 10.0,
+    min_speech_ms: float = 40.0,
+) -> float | None:
+    """Diagnostic only: first sustained speech-energy onset relative to WAV start.
+
+    Uses the same adaptive speech-energy threshold as the existing pause
+    analysis. The result is approximate and never changes the audio.
+    """
+    rate, samples, frame, levels = _frame_levels_db(wav_path, frame_ms=frame_ms)
+    if not samples or not levels:
+        return None
+    threshold = max(-48.0, _adaptive_threshold_db(levels) - 3.0)
+    consecutive = max(1, int(math.ceil(min_speech_ms / (frame * 1000.0 / rate))))
+    for start in range(len(levels) - consecutive + 1):
+        if all(level > threshold for level in levels[start:start + consecutive]):
+            return start * frame / rate
+    return None
+
+
+def detect_pause_regions(
+    wav_path: str | Path,
+    *,
+    min_pause: float = 0.035,
+    frame_ms: float = 10.0,
+) -> list[tuple[float, float]]:
+    """Detect low-energy gaps with an adaptive threshold.
+
+    This works for clean XTTS speech and also tolerates a modest background bed
+    in the source audio by deriving the threshold from the local energy range.
+    """
+    rate, samples, frame, levels = _frame_levels_db(wav_path, frame_ms=frame_ms)
+    if not samples or not levels:
+        return []
+    threshold = _adaptive_threshold_db(levels)
+    min_frames = max(1, int(math.ceil(min_pause / (frame / rate))))
+    regions: list[tuple[float, float]] = []
+    start_i: int | None = None
+    for i, level in enumerate(levels):
+        quiet = level <= threshold
+        if quiet and start_i is None:
+            start_i = i
+        if (not quiet or i == len(levels) - 1) and start_i is not None:
+            end_i = i if not quiet else i + 1
+            if end_i - start_i >= min_frames:
+                start = start_i * frame / rate
+                end = min(len(samples) / rate, end_i * frame / rate)
+                regions.append((start, end))
+            start_i = None
+    return regions
+
+
+def _compact_active_audio(src: str | Path, dst: str | Path) -> None:
+    """Write only active frames for dialogue-level loudness comparison."""
+    rate, samples, frame, levels = _frame_levels_db(src, frame_ms=20.0)
+    if not samples or not levels:
+        shutil.copy2(src, dst)
+        return
+    threshold = _adaptive_threshold_db(levels)
+    keep: list[int] = []
+    # Keep one frame of context around active frames so consonant edges survive.
+    active = [level > threshold for level in levels]
+    padded = active[:]
+    for i, on in enumerate(active):
+        if on:
+            if i > 0:
+                padded[i - 1] = True
+            if i + 1 < len(padded):
+                padded[i + 1] = True
+    for i, on in enumerate(padded):
+        if on:
+            keep.extend(samples[i * frame:min(len(samples), (i + 1) * frame)])
+    if len(keep) < int(rate * 0.20):
+        shutil.copy2(src, dst)
+    else:
+        _write_pcm16_mono(dst, rate, keep)
+
+
+def transfer_source_pause_rhythm(
+    source: str | Path,
+    start: float,
+    end: float,
+    dub_wav: str | Path,
+    output_wav: str | Path,
+    *,
+    log: LogFn | None = None,
+) -> dict[str, float]:
+    """Expand only the local TTS pauses toward the pause profile of the source.
+
+    Spoken samples are never time-stretched. The final duration therefore grows
+    only by replacing existing low-energy gaps in the Czech take with longer
+    silences derived from the source window.
+    """
+    log = log or (lambda _: None)
+    target = max(0.05, float(end) - float(start))
+    before = wav_duration(dub_wav)
+    if before >= target * 0.97:
+        shutil.copy2(dub_wav, output_wav)
+        return {"before": before, "after": before, "source_pause": 0.0, "added_pause": 0.0}
+
+    tmp = Path(tempfile.gettempdir()) / f"dubber_rhythm_{uuid.uuid4().hex[:8]}"
+    tmp.mkdir(parents=True, exist_ok=True)
+    source_wav = tmp / "source.wav"
+    try:
+        extract_audio_window(source, start, end, source_wav)
+        # Only phrase-level pauses are eligible. Short low-energy gaps inside
+        # words or normal Czech articulation must never be expanded, otherwise
+        # the sentence starts to sound as if it is stuttering.
+        source_pauses = [
+            (a, b) for a, b in detect_pause_regions(source_wav, min_pause=0.180)
+            if a > 0.08 and b < target - 0.08
+        ]
+        dub_pauses = [
+            (a, b) for a, b in detect_pause_regions(dub_wav, min_pause=0.140)
+            if a > 0.06 and b < before - 0.06
+        ]
+        source_pause_total = sum(b - a for a, b in source_pauses)
+        current_pause_total = sum(b - a for a, b in dub_pauses)
+
+        if not source_pauses or not dub_pauses or source_pause_total <= current_pause_total + 0.03:
+            shutil.copy2(dub_wav, output_wav)
+            return {
+                "before": before,
+                "after": before,
+                "source_pause": source_pause_total,
+                "added_pause": 0.0,
+            }
+
+        rate, samples = _read_pcm16_mono(dub_wav)
+        speech_total = max(0.0, before - current_pause_total)
+        # Reproduce the source pause budget, but never exceed the SRT window.
+        # Never try to fill the whole SRT window with internal silence. Transfer
+        # only part of the source pause budget; any remaining shortfall stays as
+        # trailing silence after the Czech sentence.
+        max_extra_total = min(1.20, max(0.0, target - before) * 0.50)
+        desired_pause_total = min(
+            source_pause_total,
+            current_pause_total + max_extra_total,
+        )
+        desired_pause_total = max(current_pause_total, desired_pause_total)
+
+        # Map source pause importance onto Czech pause positions by normalized
+        # location. This preserves Czech speech chunks while borrowing the
+        # original speaker's hesitation / phrase-break rhythm.
+        source_centers = [((a + b) * 0.5 / target, b - a) for a, b in source_pauses]
+        weights: list[float] = []
+        for a, b in dub_pauses:
+            center = (a + b) * 0.5 / max(before, 1e-6)
+            _, duration = min(source_centers, key=lambda item: abs(item[0] - center))
+            weights.append(max(0.02, duration))
+        weight_sum = sum(weights) or float(len(weights))
+
+        desired = [desired_pause_total * w / weight_sum for w in weights]
+        # Avoid one pathological multi-second hole swallowing all extra time.
+        # A single internal gap may grow only modestly. This preserves phrase
+        # rhythm without creating multi-second holes between ordinary words.
+        desired = [min((b - a) + 0.40, max(b - a, d)) for (a, b), d in zip(dub_pauses, desired)]
+        desired_sum = sum(desired)
+        if desired_sum < desired_pause_total:
+            remaining = desired_pause_total - desired_sum
+            room = [max(0.0, (b - a) + 0.40 - d) for (a, b), d in zip(dub_pauses, desired)]
+            room_sum = sum(room)
+            if room_sum > 0:
+                desired = [d + remaining * r / room_sum for d, r in zip(desired, room)]
+
+        output: list[int] = []
+        cursor = 0
+        for (a, b), pause_seconds in zip(dub_pauses, desired):
+            a_i = max(cursor, min(len(samples), int(round(a * rate))))
+            b_i = max(a_i, min(len(samples), int(round(b * rate))))
+            original_pause = max(0.0, (b_i - a_i) / rate)
+            extra_pause = max(0.0, pause_seconds - original_pause)
+
+            # Preserve the original low-energy waveform completely. Inserting
+            # extra silence in the middle of the detected pause avoids cutting
+            # breath/noise/consonant tails at the pause boundaries.
+            mid_i = a_i + (b_i - a_i) // 2
+            output.extend(samples[cursor:mid_i])
+            output.extend([0] * int(round(extra_pause * rate)))
+            output.extend(samples[mid_i:b_i])
+            cursor = b_i
+
+        output.extend(samples[cursor:])
+        _write_pcm16_mono(output_wav, rate, output)
+
+        after = wav_duration(output_wav)
+        added = max(0.0, after - before)
+        log(
+            f"  Rytmus originálu: pauzy zdroje {source_pause_total:.2f} s | "
+            f"XTTS pauzy {current_pause_total:.2f} s | přidáno {added:.2f} s | "
+            f"výsledek {after:.2f}/{target:.2f} s"
+        )
+        return {
+            "before": before,
+            "after": after,
+            "source_pause": source_pause_total,
+            "added_pause": added,
+        }
+    finally:
+        safe_rmtree(tmp)
+
+
+
+def extract_speech_windows(
+    source: str | Path,
+    segments: list[DubbingSegment],
+    output_wav: str | Path,
+    *,
+    source_is_video: bool = False,
+) -> None:
+    """Concatenate only subtitle speech windows for objective loudness analysis."""
+    windows = [s for s in segments if s.end > s.start]
+    if not windows:
+        raise MediaError("Nejsou k dispozici žádná SRT řečová okna pro analýzu hlasitosti.")
+
+    filters: list[str] = []
+    labels: list[str] = []
+    split_labels = "".join(f"[src{i}]" for i in range(len(windows)))
+    filters.append(f"[0:a:0]asplit={len(windows)}{split_labels}")
+    for i, seg in enumerate(windows):
+        label = f"w{i}"
+        filters.append(
+            f"[src{i}]atrim=start={seg.start:.6f}:end={seg.end:.6f},"
+            f"asetpts=PTS-STARTPTS[{label}]"
+        )
+        labels.append(f"[{label}]")
+    filters.append(f"{''.join(labels)}concat=n={len(labels)}:v=0:a=1[out]")
+
+    script = Path(tempfile.gettempdir()) / f"dubber_windows_{uuid.uuid4().hex[:8]}.txt"
+    script.write_text(";".join(filters), encoding="utf-8")
+    try:
+        _run([
+            "-i", str(source),
+            "-filter_complex_script", str(script),
+            "-map", "[out]",
+            "-ac", "1",
+            "-ar", "24000",
+            "-c:a", "pcm_s16le",
+            str(output_wav),
+        ])
+    finally:
+        script.unlink(missing_ok=True)
+
+
+def measure_integrated_lufs(audio: str | Path) -> float:
+    """Measure EBU-style integrated loudness using FFmpeg loudnorm analysis."""
+    _, stderr = _capture([
+        "-i", str(audio),
+        "-af", "loudnorm=I=-23:LRA=11:TP=-1.5:print_format=json",
+        "-f", "null", "-",
+    ])
+    matches = re.findall(r"\{[\s\S]*?\}", stderr)
+    for raw in reversed(matches):
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        value = data.get("input_i")
+        try:
+            measured = float(value)
+        except (TypeError, ValueError):
+            continue
+        if measured > -90:
+            return measured
+    raise MediaError("FFmpeg nedokázal změřit integrovanou hlasitost (LUFS).")
+
+
+def match_dub_loudness_to_original(
+    video: str | Path,
+    dub_wav: str | Path,
+    segments: list[DubbingSegment],
+    output_wav: str | Path,
+    *,
+    offset_lu: float = 0.0,
+    max_adjust_db: float = 6.0,
+    log: LogFn | None = None,
+) -> dict[str, float]:
+    """Match Czech dialogue loudness to the original in the same SRT windows."""
+    log = log or (lambda _: None)
+    tmp = Path(tempfile.gettempdir()) / f"dubber_loudness_{uuid.uuid4().hex[:8]}"
+    tmp.mkdir(parents=True, exist_ok=True)
+    original_windows = tmp / "original.wav"
+    dub_windows = tmp / "dub.wav"
+    original_active = tmp / "original_active.wav"
+    dub_active = tmp / "dub_active.wav"
+    try:
+        extract_speech_windows(video, segments, original_windows, source_is_video=True)
+        extract_speech_windows(dub_wav, segments, dub_windows)
+        _compact_active_audio(original_windows, original_active)
+        _compact_active_audio(dub_windows, dub_active)
+        original_lufs = measure_integrated_lufs(original_active)
+        dub_lufs = measure_integrated_lufs(dub_active)
+        target_lufs = original_lufs + float(offset_lu)
+        requested_gain = target_lufs - dub_lufs
+        gain_db = max(-max_adjust_db, min(max_adjust_db, requested_gain))
+
+        log(
+            f"LUFS aktivní řeči: originál {original_lufs:.1f} | CZ {dub_lufs:.1f} | "
+            f"požadavek {requested_gain:+.1f} dB | použitá korekce {gain_db:+.1f} dB "
+            f"(limit ±{max_adjust_db:.1f} dB)"
+        )
+        _run([
+            "-i", str(dub_wav),
+            "-af", f"volume={gain_db:.4f}dB,alimiter=limit=0.891251",
+            "-c:a", "pcm_s16le",
+            str(output_wav),
+        ])
+        return {
+            "original_dialogue_lufs": original_lufs,
+            "dub_dialogue_lufs_before": dub_lufs,
+            "target_lufs": target_lufs,
+            "gain_db": gain_db,
+        }
+    finally:
+        safe_rmtree(tmp)
+
+
+def build_mixed_track(
+    video: str | Path,
+    dub_wav: str | Path,
+    segments: list[DubbingSegment],
+    output_wav: str | Path,
+    *,
+    original_duck_db: float = -20.0,
+    dub_gain_db: float = 3.0,
+    log: LogFn | None = None,
+) -> None:
+    """Create a deterministic background mix from the SRT speech windows.
+
+    During every source speech window the whole original track is attenuated by
+    original_duck_db. Outside those windows the original is untouched. Czech
+    speech is mixed above it with dub_gain_db. This is intentionally stronger
+    than sidechain-only ducking so the original dialogue cannot compete with CZ.
+    """
+    log = log or (lambda _: None)
+    active = [s for s in segments if s.end > s.start]
+    if not active:
+        raise MediaError("Pro kombinovaný mix nejsou k dispozici žádná řečová SRT okna.")
+
+    duck_linear = 10.0 ** (float(original_duck_db) / 20.0)
+    dub_linear = 10.0 ** (float(dub_gain_db) / 20.0)
+    expr = "+".join(
+        f"between(t,{max(0.0, s.start):.6f},{max(s.start, s.end):.6f})"
+        for s in active
+    )
+    log(
+        f"MIX: v SRT řečových oknech tlumím originál o {abs(original_duck_db):.1f} dB "
+        f"a český hlas přidávám {dub_gain_db:+.1f} dB; mimo okna zůstává originál beze změny."
+    )
+    _run_live([
+        "-i", str(video),
+        "-i", str(dub_wav),
+        "-filter_complex",
+        (
+            f"[0:a:0]volume={duck_linear:.8f}:enable='{expr}'[ducked];"
+            f"[1:a:0]volume={dub_linear:.8f}[dubmix];"
+            "[ducked][dubmix]amix=inputs=2:duration=longest:normalize=0,"
+            "alimiter=limit=0.891251[mix]"
+        ),
+        "-map", "[mix]",
+        "-ac", "2",
+        "-ar", "48000",
+        "-c:a", "pcm_s16le",
+        str(output_wav),
+    ], log=log, label="MIX")
+
+def mux_video_mixed(
+    video: str | Path,
+    mixed_wav: str | Path,
+    output: str | Path,
+    log: LogFn | None = None,
+    timeout_seconds: int = 1800,
+) -> None:
+    """Create a video with one ready-to-listen Czech mixed soundtrack."""
+    _run_live([
+        "-i", str(video),
+        "-i", str(mixed_wav),
+        "-map", "0:v:0",
+        "-map", "1:a:0",
+        "-map_metadata", "0",
+        "-c:v", "copy",
+        "-c:a", "aac", "-b:a", "192k",
+        "-metadata:s:a:0", "language=ces",
+        "-metadata:s:a:0", "handler_name=Český mix",
+        "-disposition:a:0", "default",
+        str(output),
+    ], log=log, label="CZ-mix MUX", timeout_seconds=timeout_seconds)
 
 
 def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path) -> None:
@@ -256,6 +829,58 @@ def mux_video_dual_audio(
             mux_video_cz_only(video, dub_wav, output, log=log, timeout_seconds=timeout_seconds)
             return
         raise
+
+    if not output.exists() or output.stat().st_size == 0:
+        raise MediaError("MUX skončil bez chyby, ale výsledné MP4 nevzniklo nebo je prázdné.")
+    log(f"MUX: hotový soubor má {output.stat().st_size / 1024 / 1024:.1f} MB")
+
+
+def mux_video_three_audio(
+    video: str | Path,
+    dub_wav: str | Path,
+    mixed_wav: str | Path,
+    output: str | Path,
+    log: LogFn | None = None,
+    timeout_seconds: int = 1800,
+) -> None:
+    """Create the canonical Dubber MP4 with Original, Czech dub and Czech mix."""
+    video = Path(video)
+    dub_wav = Path(dub_wav)
+    mixed_wav = Path(mixed_wav)
+    output = Path(output)
+    log = log or (lambda _: None)
+
+    log(f"MUX: video = {video}")
+    log(f"MUX: česká WAV = {dub_wav} ({dub_wav.stat().st_size / 1024 / 1024:.1f} MB)")
+    log(f"MUX: mix WAV = {mixed_wav} ({mixed_wav.stat().st_size / 1024 / 1024:.1f} MB)")
+    log(
+        "MUX: mapování: Audio 1 Original | Audio 2 Český dabing | "
+        "Audio 3 Český mix"
+    )
+
+    _run_live([
+        "-i", str(video),
+        "-i", str(dub_wav),
+        "-i", str(mixed_wav),
+        "-map", "0:v:0",
+        "-map", "0:a:0",
+        "-map", "1:a:0",
+        "-map", "2:a:0",
+        "-map_metadata", "0",
+        "-c:v", "copy",
+        "-c:a:0", "aac", "-b:a:0", "192k",
+        "-c:a:1", "aac", "-b:a:1", "192k",
+        "-c:a:2", "aac", "-b:a:2", "192k",
+        "-metadata:s:a:0", "handler_name=Original",
+        "-metadata:s:a:1", "language=ces",
+        "-metadata:s:a:1", "handler_name=Český dabing",
+        "-metadata:s:a:2", "language=ces",
+        "-metadata:s:a:2", "handler_name=Český mix",
+        "-disposition:a:0", "default",
+        "-disposition:a:1", "0",
+        "-disposition:a:2", "0",
+        str(output),
+    ], log=log, label="MUX", timeout_seconds=timeout_seconds)
 
     if not output.exists() or output.stat().st_size == 0:
         raise MediaError("MUX skončil bez chyby, ale výsledné MP4 nevzniklo nebo je prázdné.")

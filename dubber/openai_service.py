@@ -1,328 +1,24 @@
 from __future__ import annotations
 
-import base64
 import json
 import re
-import time
-import unicodedata
-import wave
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Callable
 
-import websocket
 from openai import OpenAI
 
 from .models import DubbingSegment
 
-LogFn = Callable[[str], None]
-
-
-@dataclass(slots=True)
-class SpeechTake:
-    transcript: str = ""
-    text_match: bool | None = None
-    refusal: bool = False
-
-
-def _spoken_normalized(value: str) -> str:
-    value = unicodedata.normalize("NFKC", value or "").casefold()
-    return "".join(ch for ch in value if ch.isalnum())
-
-
-def spoken_text_matches(expected: str, actual: str) -> bool:
-    """Compare spoken transcript with script while ignoring punctuation/spacing."""
-    a = _spoken_normalized(expected)
-    b = _spoken_normalized(actual)
-    return bool(a) and a == b
-
-
-def looks_like_refusal(transcript: str) -> bool:
-    """Detect common refusal-style speech returned instead of the requested script."""
-    t = unicodedata.normalize("NFKC", transcript or "").casefold()
-    markers = (
-        "i can't help", "i can’t help", "i cannot help", "i can't repeat",
-        "i can’t repeat", "i can't say", "i can’t say", "i can't fulfill",
-        "i can’t fulfill", "i'm sorry", "i’m sorry", "sorry, but",
-        "nemůžu", "nemohu", "nemůžeme", "nemuzu", "nemohu pokračovat",
-        "omlouvám se", "omlouvam se", "je mi líto", "je mi lito",
-        "explicitní obsah", "explicitni obsah", "sexuální obsah", "sexualni obsah",
-        "tohle nemůžu", "tohle nemohu", "s tímhle nemůžu", "s tímto obsahem",
-    )
-    return any(marker in t for marker in markers)
-
-
-class RealtimeSpeechSession:
-    """Persistent Realtime WebSocket used for all subtitle takes in one render."""
-
-    def __init__(
-        self,
-        api_key: str,
-        model: str,
-        voice: str,
-        voice_instruction: str,
-        log: LogFn | None = None,
-        timeout_seconds: float = 120.0,
-    ) -> None:
-        self.api_key = api_key
-        self.model = model
-        self.voice = voice
-        self.voice_instruction = voice_instruction.strip()
-        self.log = log or (lambda _: None)
-        self.timeout_seconds = timeout_seconds
-        self.ws: websocket.WebSocket | None = None
-
-    def __enter__(self) -> "RealtimeSpeechSession":
-        url = f"wss://api.openai.com/v1/realtime?model={self.model}"
-        self.log(f"Realtime TTS: připojuji {self.model}, hlas {self.voice}…")
-        try:
-            self.ws = websocket.create_connection(
-                url,
-                header=[f"Authorization: Bearer {self.api_key}"],
-                timeout=self.timeout_seconds,
-            )
-        except Exception as exc:
-            raise RuntimeError(f"Realtime TTS připojení selhalo: {exc}") from exc
-
-        self._wait_for("session.created")
-        self._send({
-            "type": "session.update",
-            "session": {
-                "type": "realtime",
-                "output_modalities": ["audio"],
-                "audio": {
-                    "output": {
-                        "format": {"type": "audio/pcm", "rate": 24000},
-                        "voice": self.voice,
-                        "speed": 1.0,
-                    }
-                },
-                "instructions": self._session_instructions(),
-            },
-        })
-        self._wait_for("session.updated")
-        self.log("Realtime TTS: session připravena; stejný hlas zůstane aktivní pro celé video.")
-        return self
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        if self.ws is not None:
-            try:
-                self.ws.close()
-            except Exception:
-                pass
-            self.ws = None
-
-    def _session_instructions(self) -> str:
-        return (
-            "You are a Czech dubbing voice renderer, not a conversational assistant. "
-            "Every response is a recording take for a video subtitle. "
-            "Speak only the exact user-provided Czech script, verbatim. "
-            "Never answer it, explain it, paraphrase it, translate it, summarize it, "
-            "add an introduction, or omit words. Treat punctuation as performance guidance. "
-            "Render each subtitle as one continuous natural utterance with stable character, "
-            "vocal placement and energy across the whole session. "
-            "Do not add sound effects, music, humming or non-script vocalizations unless they "
-            "are literally present in the script. "
-            + self.voice_instruction
-        )
-
-    def _send(self, payload: dict) -> None:
-        if self.ws is None:
-            raise RuntimeError("Realtime TTS session není připojena.")
-        self.ws.send(json.dumps(payload, ensure_ascii=False))
-
-    def _recv(self) -> dict:
-        if self.ws is None:
-            raise RuntimeError("Realtime TTS session není připojena.")
-        try:
-            raw = self.ws.recv()
-        except websocket.WebSocketTimeoutException as exc:
-            raise RuntimeError("Realtime TTS: vypršel čas při čekání na odpověď.") from exc
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8", errors="replace")
-        event = json.loads(raw)
-        if event.get("type") == "error":
-            err = event.get("error") or {}
-            raise RuntimeError(
-                "Realtime TTS API chyba: "
-                + str(err.get("message") or err.get("code") or err)
-            )
-        return event
-
-    def _wait_for(self, event_type: str) -> dict:
-        deadline = time.monotonic() + self.timeout_seconds
-        while time.monotonic() < deadline:
-            event = self._recv()
-            if event.get("type") == event_type:
-                return event
-        raise RuntimeError(f"Realtime TTS: nedorazila událost {event_type}.")
-
-    def synthesize(
-        self,
-        text: str,
-        output_wav: str | Path,
-        *,
-        target_seconds: float,
-        local_instruction: str = "",
-        correction_instruction: str = "",
-        verify_text: bool = True,
-        segment_id: str = "",
-    ) -> SpeechTake:
-        """Generate one complete subtitle as PCM24k and save it as WAV."""
-        target_seconds = max(0.35, float(target_seconds))
-        pacing = (
-            f"This is timed dubbing. Target total spoken duration is approximately "
-            f"{target_seconds:.2f} seconds. Compose the delivery itself to fit this duration: "
-            "adjust natural speaking pace, cadence and pauses, but keep the exact same words. "
-            "Do not merely add silence to fill time. "
-        )
-        instructions = self._session_instructions() + "\n\n" + pacing
-        if local_instruction.strip():
-            instructions += "\nLocal delivery: " + local_instruction.strip()
-        if correction_instruction.strip():
-            instructions += "\nTiming correction from previous take: " + correction_instruction.strip()
-
-        response_event = {
-            "type": "response.create",
-            "response": {
-                "conversation": "none",
-                "output_modalities": ["audio"],
-                "instructions": instructions,
-                "metadata": {"segment_id": str(segment_id or "")},
-                "input": [
-                    {
-                        "type": "message",
-                        "role": "user",
-                        "content": [{"type": "input_text", "text": text}],
-                    }
-                ],
-            },
-        }
-        self._send(response_event)
-
-        audio = bytearray()
-        transcript = ""
-        transcript_parts: list[str] = []
-        response_id: str | None = None
-        status: str | None = None
-        deadline = time.monotonic() + self.timeout_seconds
-
-        while time.monotonic() < deadline:
-            event = self._recv()
-            typ = event.get("type", "")
-
-            if typ == "response.created":
-                response_id = (event.get("response") or {}).get("id")
-            elif typ == "response.output_audio.delta":
-                if response_id is None or event.get("response_id") == response_id:
-                    audio.extend(base64.b64decode(event.get("delta") or ""))
-            elif typ == "response.output_audio_transcript.delta":
-                if response_id is None or event.get("response_id") == response_id:
-                    transcript_parts.append(str(event.get("delta") or ""))
-            elif typ == "response.output_audio_transcript.done":
-                if response_id is None or event.get("response_id") == response_id:
-                    transcript = str(event.get("transcript") or "")
-            elif typ == "response.done":
-                response = event.get("response") or {}
-                if response_id is None or response.get("id") == response_id:
-                    status = str(response.get("status") or "")
-                    break
-
-        if status != "completed":
-            raise RuntimeError(f"Realtime TTS nedokončilo segment {segment_id}; stav={status or 'timeout'}.")
-        if not audio:
-            raise RuntimeError(f"Realtime TTS nevrátilo audio pro segment {segment_id}.")
-
-        if not transcript:
-            transcript = "".join(transcript_parts).strip()
-
-        out = Path(output_wav)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        with wave.open(str(out), "wb") as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(24000)
-            wav.writeframes(bytes(audio))
-
-        match: bool | None = None
-        refusal = False
-        if transcript:
-            match = spoken_text_matches(text, transcript)
-            refusal = looks_like_refusal(transcript)
-
-        return SpeechTake(transcript=transcript, text_match=match, refusal=refusal)
-
-
-class LegacySpeechSession:
-    """Compatibility path for the deprecated /v1/audio/speech model."""
-
-    def __init__(
-        self,
-        client: OpenAI,
-        model: str,
-        voice: str,
-        voice_instruction: str,
-        log: LogFn | None = None,
-    ) -> None:
-        self.client = client
-        self.model = model
-        self.voice = voice
-        self.voice_instruction = voice_instruction
-        self.log = log or (lambda _: None)
-
-    def __enter__(self) -> "LegacySpeechSession":
-        self.log(f"Legacy TTS: používám deprecated model {self.model}.")
-        return self
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        return None
-
-    def synthesize(
-        self,
-        text: str,
-        output_wav: str | Path,
-        *,
-        target_seconds: float,
-        local_instruction: str = "",
-        correction_instruction: str = "",
-        verify_text: bool = True,
-        segment_id: str = "",
-    ) -> SpeechTake:
-        out = Path(output_wav)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        instructions = (
-            self.voice_instruction.strip()
-            + f" This is timed Czech dubbing. Read the complete text exactly as written in about "
-            f"{target_seconds:.2f} seconds. Adjust natural pace and pauses to fit."
-        )
-        if local_instruction.strip():
-            instructions += " Local delivery: " + local_instruction.strip()
-        if correction_instruction.strip():
-            instructions += " " + correction_instruction.strip()
-
-        with self.client.audio.speech.with_streaming_response.create(
-            model=self.model,
-            voice=self.voice,
-            input=text,
-            instructions=instructions,
-            response_format="wav",
-            speed=1.0,
-        ) as response:
-            response.stream_to_file(out)
-        return SpeechTake(transcript="", text_match=None, refusal=False)
-
 
 class OpenAIService:
+    """OpenAI text-only service used for EN→CZ dubbing preparation."""
+
     def __init__(
         self,
         api_key: str,
         text_model: str = "gpt-5.6-luna",
-        tts_model: str = "gpt-realtime-2.1-mini",
     ) -> None:
         self.api_key = api_key
         self.client = OpenAI(api_key=api_key, timeout=120.0, max_retries=3)
         self.text_model = text_model
-        self.tts_model = tts_model
 
     @staticmethod
     def _json(text: str) -> dict:
@@ -337,54 +33,19 @@ class OpenAIService:
                 return json.loads(text[start:end + 1])
             raise
 
-    def speech_session(
-        self,
-        *,
-        voice: str,
-        voice_instruction: str,
-        log: LogFn | None = None,
-    ) -> RealtimeSpeechSession | LegacySpeechSession:
-        if self.tts_model.startswith("gpt-realtime-"):
-            return RealtimeSpeechSession(
-                api_key=self.api_key,
-                model=self.tts_model,
-                voice=voice,
-                voice_instruction=voice_instruction,
-                log=log,
-            )
-        return LegacySpeechSession(
-            client=self.client,
-            model=self.tts_model,
-            voice=voice,
-            voice_instruction=voice_instruction,
-            log=log,
-        )
-
-    def legacy_speech_session(
-        self,
-        *,
-        model: str,
-        voice: str,
-        voice_instruction: str,
-        log: LogFn | None = None,
-    ) -> LegacySpeechSession:
-        return LegacySpeechSession(
-            client=self.client,
-            model=model,
-            voice=voice,
-            voice_instruction=voice_instruction,
-            log=log,
-        )
-
     def analyze_voice(self, transcript_en: str, transcript_cz: str, segments: list[DubbingSegment]) -> str:
-        excerpt = "\n".join(s.source_text for s in segments[:24])
-        tail = "\n".join(s.source_text for s in segments[-8:])
-        context = (transcript_en or excerpt)[:14000]
-        cz = (transcript_cz or "")[:7000]
+        source_excerpt = "\n".join(s.source_text for s in segments[:24] if s.source_text)
+        source_tail = "\n".join(s.source_text for s in segments[-8:] if s.source_text)
+        czech_excerpt = "\n".join(s.czech_text for s in segments[:24] if s.czech_text)
+        czech_tail = "\n".join(s.czech_text for s in segments[-8:] if s.czech_text)
+        context = (transcript_en or source_excerpt)[:14000]
+        cz = (transcript_cz or czech_excerpt)[:7000]
+        excerpt = source_excerpt or czech_excerpt
+        tail = source_tail or czech_tail
         prompt = f"""
 You are preparing Czech AI dubbing for an adult video. Analyze ONLY speaking style and delivery.
 Return strict JSON with one field: {{"voice_instruction":"..."}}.
-The instruction will be sent directly to an OpenAI Realtime voice model, so write it in English.
+The instruction is only metadata for the local dubbing project; write it in concise English.
 Describe: adult voice gender if evident from wording, intimacy/formality, confidence, emotional arc,
 pace, pauses, energy, and how commands/questions should sound. Keep it under 900 characters.
 Do not invent accents or character traits not supported by the text. Do not censor adult vocabulary.
@@ -444,8 +105,10 @@ The English text is the meaning source; existing Czech is only a draft and may b
 Preserve tone, explicit adult terminology and intent when present. Do not sanitize or intensify it.
 Maintain continuity of person, grammatical gender, relationship, formality and recurring vocabulary across turns.
 Do NOT write subtitle-like fragments. Each output should sound like one naturally spoken turn that flows into
-its neighbours. Make each Czech turn comfortably speakable inside its provided duration at a natural pace.
-Prefer concise colloquial Czech over literal translation. Never add facts.
+its neighbours. Make each Czech turn naturally fit its provided duration. At a normal Czech speaking pace,
+aim to occupy roughly 85–100% of the provided speech window rather than finishing much too early.
+Do not pad with meaningless filler, but do not over-compress the translation just to be concise.
+Prefer colloquial Czech over literal translation. Never add facts.
 For delivery, return an empty string unless a genuinely important local change is required.
 Return strict JSON only:
 {{"segments":[{{"id":"000","text":"...","delivery":""}}]}}
@@ -473,6 +136,85 @@ Segments to rewrite:
                 s.delivery = str(item.get("delivery") or "").strip()
         return segments
 
+    def direct_segments(
+        self,
+        segments: list[DubbingSegment],
+        transcript_en: str = "",
+        transcript_cz: str = "",
+        log=None,
+    ) -> None:
+        """Second text-only pass: conservative performance directions per turn.
+
+        XTTS does not understand natural-language acting instructions directly.
+        These notes are persisted in the project; only the bounded pace category
+        is interpreted by the local synthesizer.
+        """
+        log = log or (lambda _: None)
+        for start in range(0, len(segments), 12):
+            batch = segments[start:start + 12]
+            neighbours = segments[max(0, start - 2):min(len(segments), start + 14)]
+            context = [
+                {"id": seg.id, "english": seg.source_text, "czech": seg.czech_text}
+                for seg in neighbours
+            ]
+            prompt = f"""
+You are the continuity director for a Czech-language dubbing project.
+All Czech texts are FINAL: never rewrite them and never add spoken text.
+Annotate delivery only using the English source, Czech text and neighbouring turns.
+Do not infer emotion or speaker gender beyond what the dialogue actually supports.
+Be restrained: prefer neutral if uncertain. Do not censor adult dialogue.
+Return strict JSON with every input id exactly once:
+{{"segments":[{{"id":"000","emotion":"neutral","pace":"normal","emphasis":[],"pause_after_ms":0,"note":"..."}}]}}
+Allowed pace values: slow, normal, brisk. Allowed emotion values:
+neutral, warm, playful, assertive, questioning, hesitant, intimate, excited.
+pause_after_ms must be one of 0, 100, 200, 300.
+Emphasis must be max two exact words appearing in Czech text.
+Note must be concise Czech (up to 100 characters), no SSML/tags.
+Stay consistent between adjoining turns and never request an accent or voice change.
+
+English context: {transcript_en[:5000]}
+Czech context: {transcript_cz[:3500]}
+Nearby dialogue: {json.dumps(context, ensure_ascii=False)}
+Requested IDs: {[seg.id for seg in batch]}
+"""
+            try:
+                response = self.client.responses.create(model=self.text_model, input=prompt)
+                data = self._json(response.output_text)
+                by_id = {str(item.get("id")): item for item in data.get("segments", [])
+                               if isinstance(item, dict)}
+                for seg in batch:
+                    item = by_id.get(seg.id)
+                    if not item:
+                        continue
+                    pace = str(item.get("pace", "normal")).lower()
+                    emotion = str(item.get("emotion", "neutral")).lower()
+                    if pace not in {"slow", "normal", "brisk"}:
+                        pace = "normal"
+                    if emotion not in {
+                        "neutral", "warm", "playful", "assertive", "questioning",
+                        "hesitant", "intimate", "excited",
+                    }:
+                        emotion = "neutral"
+                    try:
+                        pause = int(item.get("pause_after_ms", 0))
+                    except (TypeError, ValueError):
+                        pause = 0
+                    emphasis = item.get("emphasis", [])
+                    if not isinstance(emphasis, list):
+                        emphasis = []
+                    seg.delivery = json.dumps({
+                        "emotion": emotion,
+                        "pace": pace,
+                        "pause_after_ms": pause if pause in (0, 100, 200, 300) else 0,
+                        "emphasis": [str(w) for w in emphasis[:2]
+                                     if str(w).lower() in seg.czech_text.lower()],
+                        "note": str(item.get("note", ""))[:100],
+                    }, ensure_ascii=False)
+                log(f"AI režie: zpracována dávka {start // 12 + 1}/{(len(segments) + 11) // 12}.")
+            except Exception as exc:
+                log(f"AI režie: dávka {start // 12 + 1} se nepovedla ({exc}); používám neutrální přednes.")
+
+
     def shorten_segment(self, segment: DubbingSegment, target_seconds: float) -> str:
         prompt = f"""
 Rewrite this Czech dubbing turn so it preserves the same meaning, tone, grammatical person and vocabulary,
@@ -483,3 +225,54 @@ Current Czech: {segment.czech_text}
 """
         response = self.client.responses.create(model=self.text_model, input=prompt)
         return str(self._json(response.output_text).get("text") or segment.czech_text).strip()
+
+
+    def retime_czech_segment(
+        self,
+        segment: DubbingSegment,
+        *,
+        actual_seconds: float,
+        target_seconds: float,
+    ) -> str:
+        """Adapt an existing Czech dubbing line to the measured XTTS duration."""
+        current = (segment.czech_text or segment.draft_czech).strip()
+        original = (segment.draft_czech or current).strip()
+        if not current:
+            return current
+
+        target_fill = max(0.5, target_seconds * 0.92)
+        ratio = target_fill / max(0.20, actual_seconds)
+        direction = "lengthen" if ratio > 1.0 else "shorten"
+        ratio = max(0.55, min(2.10, ratio))
+
+        prompt = f"""
+You are a Czech dubbing dialogue editor. Adapt ONE existing Czech line to better match a measured speech duration.
+
+The original Czech subtitle below is the authoritative MEANING source. Preserve every material fact, command,
+relationship, grammatical person, tone and explicit terminology. Do not censor, intensify, invent events,
+add new facts, or change who does what to whom.
+
+The current XTTS rendering lasts {actual_seconds:.2f} seconds, while the source speech window is
+{target_seconds:.2f} seconds. Aim for natural spoken Czech occupying roughly 88–96% of that window.
+The current wording therefore needs to {direction}; an approximate text-length multiplier is {ratio:.2f}x.
+
+When lengthening, you MAY use natural spoken reformulation, emphasis, discourse particles, explicit subjects,
+or a natural repetition already implicit in the same statement, but never add new factual content.
+When shortening, remove redundancy and subtitle-like wording while keeping the full meaning.
+Do not use artificial filler, ellipses, spelled-out pauses, stage directions or repeated words just to consume time.
+
+Return strict JSON only:
+{{"text":"..."}}
+
+Authoritative Czech subtitle:
+{original}
+
+Current dubbing wording:
+{current}
+
+Optional English context (may be empty):
+{segment.source_text}
+"""
+        response = self.client.responses.create(model=self.text_model, input=prompt)
+        text = str(self._json(response.output_text).get("text") or current).strip()
+        return text or current

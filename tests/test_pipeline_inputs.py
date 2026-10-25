@@ -1,0 +1,242 @@
+from pathlib import Path
+
+import pytest
+
+from dubber.pipeline import DubberPipeline
+
+
+def _pipe() -> DubberPipeline:
+    return DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+    )
+
+
+def test_prepare_accepts_czech_srt_without_english(tmp_path: Path, monkeypatch) -> None:
+    cz = tmp_path / "only.cs.srt"
+    cz.write_text(
+        "1\n00:00:01,000 --> 00:00:03,500\nAhoj, toto je český text.\n",
+        encoding="utf-8",
+    )
+
+    pipe = _pipe()
+    segments, instruction = pipe.prepare(
+        en_srt="",
+        cz_srt=str(cz),
+        transcript_en_path=None,
+        transcript_cz_path=None,
+    )
+
+    assert instruction == "Local XTTS-v2 voice profile; exact Czech subtitle text."
+    assert len(segments) == 1
+    assert segments[0].locked_text is True
+    assert segments[0].source_text == ""
+    assert segments[0].czech_text == "Ahoj, toto je český text."
+    assert segments[0].start == pytest.approx(1.0)
+    assert segments[0].end == pytest.approx(3.5)
+
+
+def test_prepare_uses_english_when_czech_is_missing(tmp_path: Path, monkeypatch) -> None:
+    en = tmp_path / "only.en.srt"
+    en.write_text(
+        "1\n00:00:01,000 --> 00:00:04,000\nHello, this is the source line.\n",
+        encoding="utf-8",
+    )
+
+    pipe = _pipe()
+    def fake_polish(segments, *args, **kwargs):
+        for seg in segments:
+            seg.czech_text = "Ahoj, toto je český překlad."
+        return segments
+
+    monkeypatch.setattr(pipe.ai, "polish_segments", fake_polish)
+
+    segments, _ = pipe.prepare(
+        en_srt=str(en),
+        cz_srt=None,
+        transcript_en_path=None,
+        transcript_cz_path=None,
+    )
+
+    assert len(segments) == 1
+    assert segments[0].locked_text is False
+    assert "Hello" in segments[0].source_text
+    assert segments[0].czech_text == "Ahoj, toto je český překlad."
+
+
+def test_prepare_rejects_when_both_subtitle_files_are_missing(monkeypatch) -> None:
+    pipe = _pipe()
+    with pytest.raises(ValueError, match="Zadejte české SRT"):
+        pipe.prepare(
+            en_srt="",
+            cz_srt=None,
+            transcript_en_path=None,
+            transcript_cz_path=None,
+        )
+
+
+
+def test_prepare_czech_srt_does_not_require_openai_key(tmp_path: Path) -> None:
+    cz = tmp_path / "local.cs.srt"
+    cz.write_text(
+        "1\n00:00:00,000 --> 00:00:02,000\nPouze lokální dabing.\n",
+        encoding="utf-8",
+    )
+    pipe = DubberPipeline(api_key="", text_model="gpt-5.6-luna")
+    segments, _ = pipe.prepare(
+        en_srt="",
+        cz_srt=str(cz),
+        transcript_en_path=None,
+        transcript_cz_path=None,
+    )
+    assert segments[0].czech_text == "Pouze lokální dabing."
+
+
+def test_prepare_english_requires_openai_key(tmp_path: Path) -> None:
+    en = tmp_path / "only.en.srt"
+    en.write_text(
+        "1\n00:00:00,000 --> 00:00:02,000\nTranslate me.\n",
+        encoding="utf-8",
+    )
+    pipe = DubberPipeline(api_key="", text_model="gpt-5.6-luna")
+    with pytest.raises(ValueError, match="OpenAI API key"):
+        pipe.prepare(
+            en_srt=str(en),
+            cz_srt=None,
+            transcript_en_path=None,
+            transcript_cz_path=None,
+        )
+
+
+
+def test_prepare_prefers_descript_vtt_over_english_srt(tmp_path: Path, monkeypatch) -> None:
+    vtt = tmp_path / "descript.vtt"
+    vtt.write_text(
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:13.000\n"
+        "I<00:00:01.200> want<00:00:02.000> this<00:00:03.500> today,"
+        "<00:00:09.000>and<00:00:09.300> then<00:00:10.000> another<00:00:11.000> sentence.\n",
+        encoding="utf-8",
+    )
+    srt = tmp_path / "display.en.srt"
+    srt.write_text(
+        "1\n00:00:01,000 --> 00:00:13,000\nThis display SRT must be ignored.\n",
+        encoding="utf-8",
+    )
+    pipe = _pipe()
+    monkeypatch.setattr(
+        pipe.ai, "polish_segments",
+        lambda segments, *args, **kwargs: [
+            setattr(seg, "czech_text", f"Česká replika {i}.")
+            for i, seg in enumerate(segments)
+        ],
+    )
+    segments, _ = pipe.prepare(
+        en_srt=str(srt),
+        cz_srt=None,
+        transcript_en_path=None,
+        transcript_cz_path=None,
+        en_vtt=str(vtt),
+    )
+    assert len(segments) == 2
+    assert segments[0].start == pytest.approx(1.0)
+    assert segments[0].end == pytest.approx(9.0)
+    assert segments[1].start == pytest.approx(9.0)
+    assert segments[1].end == pytest.approx(13.0)
+    assert all("<00:" not in seg.source_text for seg in segments)
+    assert all("display SRT" not in seg.source_text for seg in segments)
+
+
+def test_czech_srt_stays_authoritative_with_vtt(tmp_path: Path) -> None:
+    cz = tmp_path / "cz.srt"
+    cz.write_text(
+        "1\n00:00:02,000 --> 00:00:05,000\nPřesná česká věta.\n",
+        encoding="utf-8",
+    )
+    vtt = tmp_path / "en.vtt"
+    vtt.write_text(
+        "WEBVTT\n\n00:00:02.000 --> 00:00:05.000\n"
+        "Hello<00:00:03.000> there.\n",
+        encoding="utf-8",
+    )
+    pipe = DubberPipeline(api_key="", text_model="gpt-5.6-luna")
+    segments, _ = pipe.prepare(
+        en_srt="",
+        cz_srt=str(cz),
+        transcript_en_path=None,
+        transcript_cz_path=None,
+        en_vtt=str(vtt),
+    )
+    assert len(segments) == 1
+    assert segments[0].czech_text == "Přesná česká věta."
+    assert segments[0].locked_text is True
+    assert segments[0].source_text == "Hello there."
+
+
+def test_delivery_pace_factor_is_bounded_and_ignores_invalid_notes() -> None:
+    from dubber.models import DubbingSegment
+
+    seg = DubbingSegment(id="000", start=0.0, end=2.0, source_text="Hello")
+    assert DubberPipeline._delivery_speed_factor(seg) == 1.0
+    seg.delivery = '{"pace":"slow","emotion":"intimate"}'
+    assert DubberPipeline._delivery_speed_factor(seg) == 0.96
+    seg.delivery = '{"pace":"brisk"}'
+    assert DubberPipeline._delivery_speed_factor(seg) == 1.04
+    seg.delivery = '{"pace":"extreme"}'
+    assert DubberPipeline._delivery_speed_factor(seg) == 1.0
+    seg.delivery = "{bad json"
+    assert DubberPipeline._delivery_speed_factor(seg) == 1.0
+
+
+def test_prepare_runs_optional_directing_pass(tmp_path: Path, monkeypatch) -> None:
+    en = tmp_path / "speech.srt"
+    en.write_text(
+        "1\n00:00:01,000 --> 00:00:03,000\nHello.\n",
+        encoding="utf-8",
+    )
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        ai_directing=True,
+    )
+    calls: list[str] = []
+
+    def fake_polish(segments, *args, **kwargs):
+        segments[0].czech_text = "Ahoj."
+        return segments
+
+    def fake_direct(segments, *args, **kwargs):
+        calls.append("direct")
+        segments[0].delivery = '{"pace":"slow","emotion":"warm"}'
+
+    monkeypatch.setattr(pipe.ai, "polish_segments", fake_polish)
+    monkeypatch.setattr(pipe.ai, "direct_segments", fake_direct)
+    monkeypatch.setattr(pipe.ai, "analyze_voice", lambda *args: "Natural Czech voice.")
+    segments, instruction = pipe.prepare(str(en), None, None, None)
+
+    assert calls == ["direct"]
+    assert segments[0].czech_text == "Ahoj."
+    assert '"pace":"slow"' in segments[0].delivery
+    assert instruction == "Natural Czech voice."
+
+
+def test_alternate_seed_uses_distinct_cache_identity() -> None:
+    from dubber.models import DubbingSegment
+
+    class DummySession:
+        model_id = "xtts-test"
+
+        def profile_identity(self, profile):
+            return {"name": profile}
+
+    pipe = _pipe()
+    pipe.xtts_default_profile = "Voice"
+    seg = DubbingSegment(id="000", start=0.0, end=2.0,
+                         source_text="Hello", czech_text="Ahoj.")
+    primary = pipe._cache_payload(seg=seg, session=DummySession(), speed=1.08)
+    alternative = pipe._cache_payload(
+        seg=seg, session=DummySession(), speed=1.08, seed_variant=1,
+    )
+    assert "seed_variant" not in primary
+    assert alternative["seed_variant"] == 1
+    assert pipe.cache.key(primary) != pipe.cache.key(alternative)

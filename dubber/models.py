@@ -44,6 +44,13 @@ class DubbingSegment:
     tts_model_used: str = ""
     fallback_used: bool = False
     fallback_reason: str = ""
+    voice_profile: str = ""
+    cache_key: str = ""
+    cache_hit: bool = False
+    seed_variant: int = 0
+    generation_seconds: float = 0.0
+    generation_error: str = ""
+    timing_warning: str = ""
 
     @property
     def window(self) -> float:

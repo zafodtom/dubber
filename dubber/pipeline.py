@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import tempfile
+import time
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -10,19 +13,37 @@ from typing import Callable
 from .media import (
     MediaError,
     build_dub_track,
+    bounded_tempo_factor,
+    build_mixed_track,
     change_tempo,
+    detect_speech_onset,
+    detect_xtts_tail_burst,
+    match_dub_loudness_to_original,
+    natural_slowdown_factor,
+    polish_xtts_audio,
     mux_video_cz_only,
     mux_video_dual_audio,
+    mux_video_mixed,
+    mux_video_three_audio,
     safe_rmtree,
+    soften_xtts_tail,
+    transfer_source_pause_rhythm,
     trim_edge_silence,
     wav_duration,
 )
 from .models import DubbingSegment
 from .openai_service import OpenAIService
-from .subtitles import build_exact_czech_segments, build_groups, parse_srt, read_transcript, write_srt
+from .subtitles import (
+    build_descript_vtt_segments, build_exact_czech_segments, build_groups,
+    parse_descript_vtt, parse_srt, read_transcript, write_srt,
+)
+from .tts_cache import TTSCache
+from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
+from .xtts import XttsProfileStore, XttsSession, default_xtts_home
 
 LogFn = Callable[[str], None]
 ProgressFn = Callable[[int], None]
+CancelFn = Callable[[], bool]
 
 
 class DubberPipeline:
@@ -30,23 +51,46 @@ class DubberPipeline:
         self,
         api_key: str,
         text_model: str,
-        tts_model: str,
-        voice: str,
-        timing_mode: str = "adaptive",
-        verify_tts_text: bool = True,
-        fallback_on_mismatch: bool = True,
-        fallback_tts_model: str = "gpt-4o-mini-tts-2025-12-15",
+        xtts_home: str = "",
+        xtts_device: str = "auto",
+        xtts_default_profile: str = "",
+        xtts_speed: float = 1.08,
+        xtts_compact_pauses: bool = True,
+        match_srt_duration: bool = True,
+        natural_voice_mode: bool = False,
+        adapt_czech_timing: bool = False,
+        ai_directing: bool = False,
+        loudness_match: bool = True,
+        loudness_offset_lu: float = 0.0,
+        max_tempo_factor: float = 1.25,
+        cache_enabled: bool = True,
+        force_segment_ids: set[str] | None = None,
+        cancel: CancelFn | None = None,
         log: LogFn | None = None,
         progress: ProgressFn | None = None,
     ) -> None:
-        self.ai = OpenAIService(api_key, text_model=text_model, tts_model=tts_model)
-        self.voice = voice
-        self.timing_mode = timing_mode
-        self.verify_tts_text = verify_tts_text
-        self.fallback_on_mismatch = fallback_on_mismatch
-        self.fallback_tts_model = fallback_tts_model
+        self.api_key = api_key.strip()
+        self.text_model = text_model
+        self.ai = OpenAIService(self.api_key, text_model=text_model) if self.api_key else None
+        self.xtts_home = str(Path(xtts_home) if xtts_home else default_xtts_home())
+        self.xtts_device = xtts_device
+        self.xtts_default_profile = xtts_default_profile
+        self.xtts_speed = max(0.5, min(1.5, float(xtts_speed)))
+        self.xtts_compact_pauses = bool(xtts_compact_pauses)
+        self.match_srt_duration = bool(match_srt_duration)
+        self.natural_voice_mode = bool(natural_voice_mode)
+        self.adapt_czech_timing = bool(adapt_czech_timing)
+        self.ai_directing = bool(ai_directing)
+        self.loudness_match = bool(loudness_match)
+        self.loudness_offset_lu = max(-12.0, min(12.0, float(loudness_offset_lu)))
+        self.max_tempo_factor = max(1.05, min(4.0, float(max_tempo_factor)))
+        self.cache_enabled = bool(cache_enabled)
+        self.force_segment_ids = set(force_segment_ids or set())
+        self.cancel = cancel or (lambda: False)
         self.log = log or (lambda _: None)
         self.progress = progress or (lambda _: None)
+        self.cache = TTSCache()
+        self.xtts_profiles = XttsProfileStore().available()
 
     def prepare(
         self,
@@ -54,69 +98,248 @@ class DubberPipeline:
         cz_srt: str | None,
         transcript_en_path: str | None,
         transcript_cz_path: str | None,
+        en_vtt: str | None = None,
     ) -> tuple[list[DubbingSegment], str]:
         self.progress(2)
-        en = parse_srt(en_srt)
-        if not en:
-            raise ValueError("Anglické SRT neobsahuje žádné čitelné titulky.")
-
-        cz = parse_srt(cz_srt) if cz_srt else []
-        exact_czech = bool(cz)
-        if exact_czech:
-            self.log("České SRT nalezeno – používám přesný český text a jeho časování bez přepisování.")
-            segments = build_exact_czech_segments(cz, en)
+        vtt_chunks = []
+        if en_vtt:
+            en, vtt_chunks = parse_descript_vtt(en_vtt)
+            self.log(
+                f"Descript VTT: načteno {len(en)} bloků a {len(vtt_chunks)} "
+                "časovaných částí textu; VTT má přednost před EN SRT."
+            )
         else:
-            self.log("České SRT není zadáno – seskupuji anglické titulky pro automatický překlad…")
-            segments = build_groups(en)
+            en = parse_srt(en_srt) if en_srt else []
+        cz = parse_srt(cz_srt) if cz_srt else []
+
+        if cz:
+            exact_czech = True
+            if en:
+                self.log(
+                    "České SRT nalezeno – používám jeho přesný text a časování. "
+                    "Anglické VTT/SRT slouží jen jako významový kontext."
+                )
+            else:
+                self.log(
+                    "České SRT nalezeno bez EN VTT/SRT – používám české SRT jako jediný "
+                    "autoritativní podklad pro text i časování."
+                )
+            segments = build_exact_czech_segments(cz, en)
+        elif en:
+            exact_czech = False
+            if en_vtt and vtt_chunks:
+                segments = build_descript_vtt_segments(en, vtt_chunks)
+                self.log(
+                    f"Descript VTT: vytvořeno {len(segments)} promluv z {len(en)} bloků "
+                    "podle časování textu a interpunkce."
+                )
+            else:
+                segments = build_groups(en)
+                self.log("Používám seskupování EN SRT/VTT podle časů a vět.")
+            self.log(
+                "České SRT není zadáno – z anglického podkladu vytvářím český překlad."
+            )
+        else:
+            raise ValueError(
+                "Zadejte české SRT, nebo anglické Descript VTT / SRT."
+            )
 
         transcript_en = read_transcript(transcript_en_path)
         transcript_cz = read_transcript(transcript_cz_path)
 
         self.progress(8)
-        self.log(f"Připraveno {len(segments)} mluvených úseků. Analyzuji styl videa…")
-        voice_instruction = self.ai.analyze_voice(transcript_en, transcript_cz, segments)
-        self.progress(14)
-
         if exact_czech:
-            self.log("Český text je uzamčen podle SRT; OpenAI jej nebude překládat, upravovat ani zkracovat.")
+            self.log(
+                f"Připraveno {len(segments)} českých úseků. OpenAI se pro hlas nepoužívá. "
+                + (
+                    "Dabingová adaptace textu podle skutečné XTTS délky je zapnutá."
+                    if self.adapt_czech_timing and self.ai is not None
+                    else "Text z CZ SRT zůstává beze změny."
+                )
+            )
+            voice_instruction = "Local XTTS-v2 voice profile; exact Czech subtitle text."
             self.progress(25)
         else:
-            self.log("Upravuji automaticky přeložené české texty pro dabing a návaznost…")
+            if self.ai is None:
+                raise ValueError(
+                    "Pro překlad z EN SRT do češtiny je potřeba OpenAI API key. "
+                    "Pokud dodáte CZ SRT, OpenAI není pro dabing potřeba."
+                )
+            self.log(
+                f"Připraveno {len(segments)} anglických úseků. Překládám do češtiny přes OpenAI…"
+            )
             self.ai.polish_segments(segments, transcript_en, transcript_cz, log=self.log)
+            voice_instruction = "Local XTTS-v2 voice profile; Czech translation prepared by OpenAI."
             self.progress(25)
+
+        if self.ai is not None and self.ai_directing:
+            self.log("AI režie: analyzuji kontinuitu a způsob přednesu po překladu…")
+            try:
+                self.ai.direct_segments(segments, transcript_en, transcript_cz, log=self.log)
+                voice_instruction = self.ai.analyze_voice(transcript_en, transcript_cz, segments)
+                self.log(f"AI režie: globální hlasový kontext uložen ({len(voice_instruction)} znaků).")
+            except Exception as exc:
+                self.log(f"AI režie: globální kontext není k dispozici ({exc}); pokračuji bez něj.")
 
         return segments, voice_instruction
 
     @staticmethod
-    def _available_seconds(segments: list[DubbingSegment], index: int) -> float:
-        seg = segments[index]
-        next_start = segments[index + 1].start if index + 1 < len(segments) else None
-        own_window = max(0.45, seg.end - seg.start)
-
-        if seg.locked_text:
-            # Keep authoritative Czech timing. We only borrow a tiny real gap to
-            # avoid an unnecessary hard speed correction.
-            extra_gap = 0.12 if next_start is None else min(0.20, max(0.0, next_start - seg.end))
-            return max(0.45, own_window + extra_gap - 0.03)
-
-        hard_end = next_start if next_start is not None else seg.end + 0.70
-        return max(0.45, hard_end - seg.start - 0.05)
+    def _delivery_speed_factor(seg: DubbingSegment) -> float:
+        """Pace hints are bounded; emotion notes are project metadata only."""
+        try:
+            direction = json.loads(seg.delivery) if seg.delivery else {}
+        except (ValueError, TypeError):
+            return 1.0
+        if not isinstance(direction, dict):
+            return 1.0
+        return {"slow": 0.96, "normal": 1.0, "brisk": 1.04}.get(
+            str(direction.get("pace", "normal")).lower(), 1.0
+        )
 
     @staticmethod
-    def _timing_correction(duration: float, target: float) -> str:
-        if duration > target:
-            pct = max(1, int(round((duration / target - 1.0) * 100)))
-            return (
-                f"The previous take lasted {duration:.2f} seconds but the target is {target:.2f} seconds. "
-                f"Speak the exact same text about {pct}% faster through natural articulation and shorter pauses. "
-                "Do not sound rushed and do not omit or change any word."
-            )
-        pct = max(1, int(round((1.0 - duration / target) * 100)))
-        return (
-            f"The previous take lasted {duration:.2f} seconds but the target is {target:.2f} seconds. "
-            f"Speak the exact same text about {pct}% more slowly with natural micro-pauses and phrasing. "
-            "Do not add words or artificial silence."
+    def _available_seconds(segments: list[DubbingSegment], index: int) -> float:
+        # Subtitle timing is treated as the real speech window. Do not borrow
+        # time from the following gap; that would shift dubbing away from the
+        # source speaker's actual start/end.
+        seg = segments[index]
+        return max(0.45, seg.end - seg.start)
+
+    def _check_cancel(self) -> None:
+        if self.cancel():
+            raise GenerationCancelled()
+
+    def _xtts_session(self) -> XttsSession:
+        return XttsSession(
+            home=self.xtts_home,
+            device=self.xtts_device,
+            profiles=self.xtts_profiles,
+            default_profile=self.xtts_default_profile,
+            log=self.log,
+            cancel=self.cancel,
         )
+
+    def _cache_payload(
+        self,
+        *,
+        seg: DubbingSegment,
+        session: XttsSession,
+        speed: float,
+        seed_variant: int = 0,
+    ) -> dict:
+        profile_name = seg.voice_profile or self.xtts_default_profile
+        return {
+            "schema": 3,
+            "text": seg.czech_text,
+            "provider": "xtts",
+            "model": session.model_id,
+            "profile": session.profile_identity(profile_name),
+            "language": "cs",
+            "speed": round(float(speed), 4),
+            **({"seed_variant": seed_variant} if seed_variant else {}),
+        }
+
+    def _synthesize_cached(
+        self,
+        *,
+        session: XttsSession,
+        seg: DubbingSegment,
+        raw: Path,
+        available: float,
+        speed: float,
+        seed_variant: int = 0,
+    ) -> tuple[TTSTake, str]:
+        payload = self._cache_payload(seg=seg, session=session, speed=speed, seed_variant=seed_variant)
+        cache_key = self.cache.key(payload)
+
+        if self.cache_enabled and seg.id not in self.force_segment_ids:
+            meta = self.cache.restore(payload, raw)
+            if meta is not None:
+                take = TTSTake(
+                    transcript="",
+                    text_match=None,
+                    refusal=False,
+                    provider_id="xtts",
+                    model_id=str(meta.get("model_id") or session.model_id),
+                    device=str(meta.get("device") or session.device),
+                    generation_seconds=0.0,
+                    cache_hit=True,
+                )
+                self.log(f"  Cache HIT: {cache_key[:12]} (xtts/{take.model_id})")
+                return take, cache_key
+
+        started = time.perf_counter()
+        take = session.synthesize(
+            seg.czech_text,
+            raw,
+            target_seconds=available,
+            segment_id=seg.id,
+            voice_profile=seg.voice_profile or self.xtts_default_profile,
+            speed=speed,
+            seed_variant=seed_variant,
+        )
+        if not take.generation_seconds:
+            take.generation_seconds = time.perf_counter() - started
+
+        if self.cache_enabled:
+            self.cache.store(
+                payload,
+                raw,
+                {
+                    "provider_id": "xtts",
+                    "model_id": take.model_id,
+                    "device": take.device,
+                    "generation_seconds": take.generation_seconds,
+                },
+            )
+        return take, cache_key
+
+    def _save_project(
+        self,
+        *,
+        path: Path,
+        video: str,
+        voice_instruction: str,
+        segments: list[DubbingSegment],
+    ) -> None:
+        project_data = {
+            "video": str(Path(video).resolve()),
+            "tts_provider": "xtts",
+            "text_model": self.text_model,
+            "xtts_home": self.xtts_home,
+            "xtts_device": self.xtts_device,
+            "xtts_default_profile": self.xtts_default_profile,
+            "xtts_speed": self.xtts_speed,
+            "xtts_compact_pauses": self.xtts_compact_pauses,
+            "match_srt_duration": self.match_srt_duration,
+            "natural_voice_mode": self.natural_voice_mode,
+            "adapt_czech_timing": self.adapt_czech_timing,
+            "ai_directing": self.ai_directing,
+            "loudness_match": self.loudness_match,
+            "loudness_offset_lu": self.loudness_offset_lu,
+            "max_tempo_factor": self.max_tempo_factor,
+            "cache_enabled": self.cache_enabled,
+            "voice_instruction": voice_instruction,
+            "segments": [asdict(s) for s in segments],
+        }
+        path.write_text(json.dumps(project_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    @staticmethod
+    def _output_stem(out_dir: Path, video: str, profile: str, segment_limit: int) -> str:
+        """Keep different voices, previews and repeated runs independent."""
+        voice = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(profile or "").strip()).strip("_") or "voice"
+        voice = voice[:48]
+        base = f"{Path(video).stem}_CZ_{voice}"
+        if segment_limit:
+            base += f"_test{segment_limit}"
+        candidate = base
+        index = 2
+        while any((out_dir / (candidate + suffix)).exists() for suffix in (
+            "_CZ_dubbed.mp4", "_CZ_dubbing.wav", "_CZ_mix.wav",
+            "_CZ_dubbing.srt", "_dubbing_project.json", "_voice_instruction.txt",
+        )):
+            candidate = f"{base}_{index}"
+            index += 1
+        return candidate
 
     def render(
         self,
@@ -125,211 +348,472 @@ class DubberPipeline:
         voice_instruction: str,
         output_dir: str,
         generate_cz_only: bool = True,
+        generate_mixed: bool = True,
+        segment_limit: int = 0,
+        save_support_files: bool = True,
     ) -> dict[str, str]:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        stem = Path(video).stem
-
+        stem = self._output_stem(out_dir, video, self.xtts_default_profile, segment_limit)
+        self.log(f"Výstupní varianta: {stem}")
         work = Path(tempfile.gettempdir()) / f"dubber_{uuid.uuid4().hex[:8]}"
         audio_dir = work / "a"
         audio_dir.mkdir(parents=True, exist_ok=True)
+        artifact_dir = out_dir if save_support_files else work
+        project_path = artifact_dir / f"{stem}_dubbing_project.json"
+
         self.log(f"Pracovní audio: {work}")
         self.log(
-            f"Hlasový engine: {self.ai.tts_model} | hlas: {self.voice} | "
-            f"časování: {self.timing_mode} | kontrola textu: {'ano' if self.verify_tts_text else 'ne'} | "
-            f"fallback: {self.fallback_tts_model if self.fallback_on_mismatch else 'vypnutý'}"
+            f"Hlasový engine: Local XTTS-v2 | zařízení: {self.xtts_device} | "
+            f"profil: {self.xtts_default_profile or '-'} | cache: {'ano' if self.cache_enabled else 'ne'}"
         )
 
-        write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
-        (out_dir / f"{stem}_voice_instruction.txt").write_text(voice_instruction, encoding="utf-8")
+        write_srt(artifact_dir / f"{stem}_CZ_dubbing.srt", segments)
+        (artifact_dir / f"{stem}_voice_instruction.txt").write_text(voice_instruction, encoding="utf-8")
 
         total = max(1, len(segments))
+        failed: list[str] = []
         self.progress(26)
 
         try:
-            with self.ai.speech_session(
-                voice=self.voice,
-                voice_instruction=voice_instruction,
-                log=self.log,
-            ) as speech:
+            with self._xtts_session() as speech:
                 for i, seg in enumerate(segments):
+                    self._check_cancel()
                     available = self._available_seconds(segments, i)
-                    self.log(
-                        f"TTS {i + 1}/{total}: cíl {available:.2f} s | "
-                        f"{seg.czech_text[:75]}"
-                    )
-
-                    raw = audio_dir / f"{seg.id}r.wav"
-                    trimmed = audio_dir / f"{seg.id}t.wav"
-                    correction = ""
-                    take = None
-                    duration = 0.0
-
-                    seg.tts_model_used = self.ai.tts_model
+                    seg.generation_error = ""
+                    seg.timing_warning = ""
+                    seg.cache_hit = False
                     seg.fallback_used = False
                     seg.fallback_reason = ""
+                    seg.generation_seconds = 0.0
 
-                    is_realtime = self.ai.tts_model.startswith("gpt-realtime-")
-                    fallback_speech = None
-                    if is_realtime and self.fallback_on_mismatch:
-                        fallback_speech = self.ai.legacy_speech_session(
-                            model=self.fallback_tts_model,
-                            voice=self.voice,
-                            voice_instruction=voice_instruction,
-                            log=self.log,
-                        )
-
-                    # One corrective retry is enough. If Realtime still refuses or
-                    # changes the script, discard that audio and switch this segment
-                    # to the legacy text-to-speech endpoint.
-                    max_takes = 2 if is_realtime else 2
-                    fallback_reason = ""
-                    for attempt in range(max_takes):
-                        take = speech.synthesize(
-                            seg.czech_text,
-                            raw,
-                            target_seconds=available,
-                            local_instruction=seg.delivery,
-                            correction_instruction=correction,
-                            verify_text=self.verify_tts_text,
-                            segment_id=seg.id,
-                        )
-                        trim_edge_silence(raw, trimmed)
-                        duration = wav_duration(trimmed)
-                        ratio = duration / available
-
-                        if is_realtime and take.refusal and take.text_match is not True:
-                            self.log(
-                                f"  Realtime odmítl text. Transkript: {take.transcript[:160]!r}"
-                            )
-                            fallback_reason = "realtime_refusal"
-                            break
-
-                        text_bad = is_realtime and self.verify_tts_text and take.text_match is False
-                        if text_bad:
-                            self.log(
-                                f"  Realtime kontrola textu: neshoda. "
-                                f"Transkript: {take.transcript[:160]!r}"
-                            )
-                            if attempt + 1 < max_takes:
-                                correction = (
-                                    "The previous take did not match the script exactly. "
-                                    "Repeat the user input verbatim, word for word, with no additions or omissions. "
-                                    + self._timing_correction(duration, available)
-                                )
-                                self.log("  Opakuji stejný titulek jednou kvůli přesnosti textu…")
-                                continue
-                            fallback_reason = "realtime_text_mismatch"
-                            break
-
-                        # A shorter take is perfectly valid dubbing: keep its natural
-                        # pace and leave the remaining subtitle window silent. Retry
-                        # only when speech is too long to fit.
-                        timing_retry = (
-                            self.timing_mode in {"adaptive", "model_only"}
-                            and ratio > 1.12
-                        )
-                        if timing_retry and attempt + 1 < max_takes:
-                            correction = self._timing_correction(duration, available)
-                            self.log(
-                                f"  Replika je příliš dlouhá: {duration:.2f} s / {available:.2f} s. "
-                                "Generuji nový take s rychlejším přirozeným tempem…"
-                            )
-                            continue
-                        break
-
-                    if fallback_reason:
-                        if fallback_speech is None:
-                            raise RuntimeError(
-                                f"Segment {seg.id}: Realtime nevygeneroval přesný text "
-                                f"({fallback_reason}) a legacy fallback je vypnutý."
-                            )
-
-                        self.log(
-                            f"  Fallback: zahazuji Realtime audio a generuji stejný přesný text přes "
-                            f"{self.fallback_tts_model}…"
-                        )
-                        fallback_take = fallback_speech.synthesize(
-                            seg.czech_text,
-                            raw,
-                            target_seconds=available,
-                            local_instruction=seg.delivery,
-                            correction_instruction="",
-                            verify_text=False,
-                            segment_id=seg.id,
-                        )
-                        trim_edge_silence(raw, trimmed)
-                        duration = wav_duration(trimmed)
-                        take = fallback_take
-                        seg.tts_model_used = self.fallback_tts_model
-                        seg.fallback_used = True
-                        seg.fallback_reason = fallback_reason
-                        self.log(
-                            f"  Fallback hotov: {duration:.2f} s / cíl {available:.2f} s. "
-                            "Realtime odmítací audio nebylo použito."
-                        )
+                    profile_label = seg.voice_profile or self.xtts_default_profile
+                    self.log(
+                        f"TTS {i + 1}/{total}: {len(seg.czech_text)} znaků | cíl {available:.2f} s | "
+                        f"{seg.czech_text[:75]}"
+                        + (f" | profil {profile_label}" if profile_label else "")
+                    )
 
                     final_audio = audio_dir / f"{seg.id}.wav"
-                    post_factor = 1.0
-                    if self.timing_mode == "model_only":
-                        final_audio.write_bytes(trimmed.read_bytes())
-                        if duration > available:
-                            self.log(
-                                f"  Pouze model: audio je o {duration - available:.2f} s delší než okno; "
-                                "FFmpeg tempo záměrně nepoužívám."
+                    best_audio = audio_dir / f"{seg.id}best.wav"
+                    native_speed = (1.0 if self.natural_voice_mode else max(0.85, min(1.15,
+                        self.xtts_speed * self._delivery_speed_factor(seg))))
+                    if seg.delivery:
+                        self.log(
+                            f"  AI režie: {seg.delivery[:180]} | "
+                            f"XTTS speed={native_speed:.3f}×"
+                        )
+                    take: TTSTake | None = None
+                    cache_key = ""
+                    best_take: TTSTake | None = None
+                    best_cache_key = ""
+                    best_duration = 0.0
+                    best_raw_duration = 0.0
+                    best_pause_compacted = 0.0
+                    best_speed = native_speed
+                    best_error = float("inf")
+                    best_text = seg.czech_text
+                    best_seed_variant = seg.seed_variant
+                    adaptations_done = 0
+                    seed_variant = seg.seed_variant
+
+                    try:
+                        for attempt in range(4):
+                            self._check_cancel()
+                            raw = audio_dir / f"{seg.id}r{attempt}.wav"
+                            trimmed = audio_dir / f"{seg.id}t{attempt}.wav"
+
+                            take, cache_key = self._synthesize_cached(
+                                session=speech,
+                                seg=seg,
+                                raw=raw,
+                                available=available,
+                                speed=native_speed,
+                                seed_variant=seed_variant,
                             )
-                    else:
-                        tolerance = 1.01 if self.timing_mode == "precise" else 1.05
-                        if duration > available * tolerance:
-                            post_factor = duration / available
+
+                            raw_duration = wav_duration(raw)
+                            trim_edge_silence(raw, trimmed)
+                            softened = audio_dir / f"{seg.id}s{attempt}.wav"
+                            soften_xtts_tail(trimmed, softened)
+                            softened.replace(trimmed)
+                            duration = wav_duration(trimmed)
+
+                            before_pause_compaction = duration
+                            # Only compress abnormal internal pauses when the take
+                            # is actually too long. Never shorten pauses in a take
+                            # that already finishes before the source speech window.
+                            if (not self.natural_voice_mode and self.xtts_compact_pauses
+                                    and duration > available * 1.05):
+                                polished = audio_dir / f"{seg.id}p{attempt}.wav"
+                                before_pause = duration
+                                polish_xtts_audio(trimmed, polished)
+                                polished.replace(trimmed)
+                                duration = wav_duration(trimmed)
+                                if before_pause - duration >= 0.08:
+                                    self.log(
+                                        f"  Dlouhé XTTS pauzy: {before_pause:.2f} s -> {duration:.2f} s "
+                                        f"(−{before_pause - duration:.2f} s)"
+                                    )
+
+                            ratio = duration / available
+                            try:
+                                tail_burst = detect_xtts_tail_burst(trimmed)
+                            except (OSError, ValueError, MediaError) as exc:
+                                tail_burst = False
+                                self.log(f"  KONTROLA XTTS konce není dostupná: {exc}")
+                            # Naturalness outweighs a cosmetically perfect time fit.
+                            error = abs(1.0 - ratio) + (0.65 if tail_burst else 0.0)
+                            if tail_burst:
+                                self.log(
+                                    "  KONTROLA XTTS: podezřelá oddělená vokalizace na konci; "
+                                    "upřednostním čistý take."
+                                )
                             self.log(
-                                f"  Finální jemné dorovnání: {duration:.2f} s -> {available:.2f} s "
+                                f"  Take {attempt + 1}: speed={native_speed:.3f}× | "
+                                f"audio={duration:.2f} s | cíl={available:.2f} s | "
+                                f"odchylka={(ratio - 1.0) * 100:+.1f}%"
+                            )
+
+                            if error < best_error:
+                                shutil.copy2(trimmed, best_audio)
+                                best_error = error
+                                best_duration = duration
+                                best_raw_duration = raw_duration
+                                best_pause_compacted = max(0.0, before_pause_compaction - duration)
+                                best_speed = native_speed
+                                best_take = take
+                                best_cache_key = cache_key
+                                best_text = seg.czech_text
+                                best_seed_variant = seed_variant
+
+                            # Text adaptation is most useful when the subtitle
+                            # wording is much too SHORT. Overlong speech is safer to
+                            # correct with native speed + final atempo because XTTS
+                            # duration does not correlate monotonically with text
+                            # length. Keep every previous take as a candidate.
+                            if (
+                                not self.natural_voice_mode
+                                and self.adapt_czech_timing
+                                and self.ai is not None
+                                and ratio < 0.80
+                                and adaptations_done < 2
+                            ):
+                                previous_text = seg.czech_text
+                                try:
+                                    adapted = self.ai.retime_czech_segment(
+                                        seg,
+                                        actual_seconds=duration,
+                                        target_seconds=available,
+                                    )
+                                except Exception as exc:
+                                    adapted = previous_text
+                                    self.log(f"  OpenAI adaptace délky selhala: {exc}")
+                                if adapted and adapted.strip() != previous_text.strip():
+                                    seg.czech_text = adapted.strip()
+                                    adaptations_done += 1
+                                    self.log(
+                                        f"  Textová adaptace podle času {adaptations_done}/2: "
+                                        f"{len(previous_text)} -> {len(seg.czech_text)} znaků; "
+                                        "regeneruji XTTS."
+                                    )
+                                    native_speed = max(0.85, min(1.15,
+                                        self.xtts_speed * self._delivery_speed_factor(seg)))
+                                    continue
+
+                            # Regenerate a suspect tail once with a different,
+                            # deterministically cached seed, even if timing fits.
+                            if tail_burst and seed_variant == seg.seed_variant and attempt < 3:
+                                seed_variant += 1
+                                self.log("  Opakuji XTTS s alternativním seedem kvůli konci repliky.")
+                                continue
+
+                            if self.natural_voice_mode:
+                                # Extremely overlong takes, especially brief
+                                # interjections, are often XTTS sampling failures.
+                                # Compare one alternate seed without changing pace.
+                                if ratio > 1.30 and seed_variant == seg.seed_variant and attempt < 3:
+                                    seed_variant += 1
+                                    self.log(
+                                        "  Přirozený XTTS: nepřiměřeně dlouhý take; "
+                                        "zkouším ještě jiný seed bez změny rychlosti."
+                                    )
+                                    continue
+                                break
+
+                            # XTTS speed is not deterministic enough to act as a
+                            # precise duration controller. Short takes are handled
+                            # later by transferring pauses from the source audio.
+                            if ratio <= 1.05:
+                                break
+
+                            # For an overlong take allow only one modest native
+                            # speed correction, then choose the better take.
+                            requested_speed = native_speed * min(ratio, 1.15)
+                            next_speed = min(1.20, requested_speed)
+                            if abs(next_speed - native_speed) < 0.025:
+                                # A new seed can avoid a pathological long
+                                # vocalization or trailing noise in short turns.
+                                if (len(seg.czech_text) <= 25 and ratio > 1.25
+                                        and seed_variant == seg.seed_variant and attempt < 3):
+                                    seed_variant += 1
+                                    self.log(
+                                        "  XTTS krátká replika: zkouším alternativní seed "
+                                        "kvůli neobvykle dlouhému výstupu."
+                                    )
+                                    continue
+                                break
+                            native_speed = next_speed
+                            self.log(
+                                f"  Replika je dlouhá; zkouším jeden mírně rychlejší XTTS take "
+                                f"{native_speed:.3f}×."
+                            )
+
+                        if best_take is None or not best_audio.exists():
+                            raise TTSProviderError("XTTS nevygeneroval použitelný take.", kind="runtime")
+
+                        take = best_take
+                        cache_key = best_cache_key
+                        duration = best_duration
+                        seg.czech_text = best_text
+                        post_factor = 1.0
+                        slow_factor = 1.0
+                        pause_added = 0.0
+
+                        # Gentle tempo adaptation BEFORE transferring natural pauses.
+                        # Never stretch a short line to fill a whole subtitle window:
+                        # this preserves intelligibility and leaves room for hesitation.
+                        if self.match_srt_duration and not self.natural_voice_mode:
+                            slow_factor = natural_slowdown_factor(duration, available)
+                            if slow_factor < 0.995:
+                                slowed = audio_dir / f"{seg.id}slow.wav"
+                                change_tempo(best_audio, slowed, slow_factor)
+                                shutil.copy2(slowed, best_audio)
+                                duration = wav_duration(best_audio)
+                                self.log(
+                                    f"  Přirozené zpomalení: atempo={slow_factor:.3f}× | "
+                                    f"výsledek {duration:.2f}/{available:.2f} s"
+                                )
+
+                        # For short takes preserve spoken samples and expand
+                        # only low-energy gaps according to the original speaker's
+                        # pause rhythm inside the same SRT window.
+                        if (self.match_srt_duration and not self.natural_voice_mode
+                                and duration < available * 0.97):
+                            rhythmic = audio_dir / f"{seg.id}rhythm.wav"
+                            rhythm = transfer_source_pause_rhythm(
+                                video,
+                                seg.start,
+                                seg.end,
+                                best_audio,
+                                rhythmic,
+                                log=self.log,
+                            )
+                            if rhythm["after"] > duration + 0.03:
+                                shutil.copy2(rhythmic, best_audio)
+                                pause_added = max(0.0, rhythm["after"] - duration)
+                                duration = rhythm["after"]
+
+                        if duration > available * 1.03 and not self.natural_voice_mode:
+                            required_factor = duration / available
+                            post_factor, exceeded_tempo_cap = bounded_tempo_factor(
+                                duration, available, self.max_tempo_factor
+                            )
+                            if exceeded_tempo_cap:
+                                seg.timing_warning = (
+                                    f"Replika se nevejde do okna bez nepřirozeného zrychlení: "
+                                    f"{duration:.2f}/{available:.2f} s; potřebovala by "
+                                    f"{required_factor:.3f}×, omezeno na {post_factor:.3f}×. "
+                                    "Konec může přesáhnout časové okno a překrýt další repliku."
+                                )
+                                self.log("  VAROVÁNÍ: " + seg.timing_warning)
+                            self.log(
+                                f"  Finální zrychlení: {duration:.2f} s -> {available:.2f} s "
                                 f"(atempo {post_factor:.3f}×)"
                             )
-                            change_tempo(trimmed, final_audio, post_factor)
+                            change_tempo(best_audio, final_audio, post_factor)
                         else:
-                            final_audio.write_bytes(trimmed.read_bytes())
+                            shutil.copy2(best_audio, final_audio)
+                            if self.natural_voice_mode and duration > available * 1.03:
+                                seg.timing_warning = (
+                                    f"Přirozený hlas přesahuje časové okno: "
+                                    f"{duration:.2f}/{available:.2f} s. "
+                                    "Bez úpravy tempa; může překrýt další repliku."
+                                )
+                                self.log("  VAROVÁNÍ: " + seg.timing_warning)
+                            if (not self.natural_voice_mode and self.match_srt_duration
+                                    and duration < available * 0.90):
+                                shortfall = available - duration
+                                seg.timing_warning = (
+                                    f"Po přenesení rytmu originálu je CZ replika stále o {shortfall:.2f} s "
+                                    "kratší. Text je pro dané řečové okno lexikálně kratší; řeč dál "
+                                    "uměle nezpomaluji."
+                                )
+                                self.log("  VAROVÁNÍ: " + seg.timing_warning)
 
-                    seg.audio_path = str(final_audio)
-                    seg.audio_duration = wav_duration(final_audio)
-                    seg.speed = post_factor
+                        seg.audio_path = str(final_audio)
+                        seg.audio_duration = wav_duration(final_audio)
+                        seg.speed = best_speed * slow_factor * post_factor
+                        seg.tts_model_used = take.model_id or speech.model_id
+                        seg.cache_key = cache_key
+                        seg.seed_variant = best_seed_variant
+                        seg.cache_hit = bool(take.cache_hit)
+                        seg.generation_seconds = float(take.generation_seconds)
+
+                        # Diagnostic measurements are read-only. Failure to
+                        # analyze a take must not invalidate an otherwise good dub.
+                        onset: float | None = None
+                        try:
+                            onset = detect_speech_onset(final_audio)
+                        except Exception as exc:
+                            self.log(f"  DIAG: nástup řeči nelze změřit: {exc}")
+                        onset_display = f"+{onset:.2f} s" if onset is not None else "nezjištěn"
+                        self.log(
+                            f"  DIAG {i + 1}/{total} [{seg.id}]: "
+                            f"SRT={seg.window:.2f} s (limit={available:.2f} s) | "
+                            f"XTTS raw={best_raw_duration:.2f} s | "
+                            f"vybraný take={best_duration:.2f} s | "
+                            f"pauzy odebráno={best_pause_compacted:.2f} s, "
+                            f"přidáno={pause_added:.2f} s | "
+                            f"zpomalení={slow_factor:.3f}×, atempo={post_factor:.3f}× | "
+                            f"výsledek={seg.audio_duration:.2f} s | "
+                            f"nástup řeči={onset_display}"
+                        )
+                        if onset is not None and onset > 0.25:
+                            self.log(
+                                f"  DIAG VAROVÁNÍ [{seg.id}]: "
+                                f"hlas začíná {onset:.2f} s po začátku SRT okna."
+                            )
+                        if onset is None:
+                            self.log(f"  DIAG VAROVÁNÍ [{seg.id}]: nástup řeči nebyl detekován.")
+
+                        self.log(
+                            f"  Hotovo: engine=xtts | model={seg.tts_model_used} | "
+                            f"device={take.device or speech.device} | audio={seg.audio_duration:.2f} s | "
+                            f"native_speed={best_speed:.3f}× | cache={'HIT' if seg.cache_hit else 'MISS'}"
+                        )
+                    except GenerationCancelled:
+                        raise
+                    except Exception as exc:
+                        seg.audio_path = ""
+                        seg.audio_duration = 0.0
+                        seg.generation_error = str(exc)
+                        failed.append(seg.id)
+                        self.log(f"  CHYBA segmentu {seg.id}: {exc}")
+
+                    self._save_project(
+                        path=project_path,
+                        video=video,
+                        voice_instruction=voice_instruction,
+                        segments=segments,
+                    )
                     self.progress(26 + int(56 * (i + 1) / total))
+        except GenerationCancelled:
+            self._save_project(
+                path=project_path,
+                video=video,
+                voice_instruction=voice_instruction,
+                segments=segments,
+            )
+            self.log("Generování bylo přerušeno. Již vytvořené segmenty zůstaly v cache.")
+            self.log(f"Pracovní audio ponecháno: {work}")
+            raise
         except Exception:
-            # Keep the work folder on failure so a generated take can be inspected.
             self.log(f"Pracovní audio ponecháno kvůli chybě: {work}")
             raise
 
-        write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
-        project_data = {
-            "video": str(Path(video).resolve()),
-            "voice": self.voice,
-            "tts_model": self.ai.tts_model,
-            "timing_mode": self.timing_mode,
-            "verify_tts_text": self.verify_tts_text,
-            "fallback_on_mismatch": self.fallback_on_mismatch,
-            "fallback_tts_model": self.fallback_tts_model,
-            "voice_instruction": voice_instruction,
-            "segments": [asdict(s) for s in segments],
-        }
-        (out_dir / f"{stem}_dubbing_project.json").write_text(
-            json.dumps(project_data, ensure_ascii=False, indent=2), encoding="utf-8"
+        write_srt(artifact_dir / f"{stem}_CZ_dubbing.srt", segments)
+        self._save_project(
+            path=project_path,
+            video=video,
+            voice_instruction=voice_instruction,
+            segments=segments,
         )
+
+        measured = [seg for seg in segments if seg.audio_duration > 0]
+        if measured:
+            window_total = sum(self._available_seconds(segments, i)
+                               for i, seg in enumerate(segments) if seg.audio_duration > 0)
+            audio_total = sum(seg.audio_duration for seg in measured)
+            occupancy = 100.0 * min(audio_total, window_total) / max(window_total, 0.01)
+            underfilled = sum(1 for seg in measured
+                              if seg.audio_duration < seg.window * 0.90)
+            self.log(
+                f"Časování souhrn: {len(measured)} replik | řeč {audio_total:.2f} s / "
+                f"okna {window_total:.2f} s | využití {occupancy:.1f} % | "
+                f"kratších než 90 % okna: {underfilled}"
+            )
+
+        active = [s for s in segments if s.audio_path and Path(s.audio_path).exists()]
+        if not active:
+            raise TTSProviderError("Nevznikl žádný použitelný dabingový segment.", kind="runtime")
+
+        # Text may have been timing-adapted during local XTTS rendering.
+        # Rewrite the exported subtitle file with the actually selected wording.
+        write_srt(artifact_dir / f"{stem}_CZ_dubbing.srt", segments)
 
         self.progress(84)
         self.log("Skládám českou zvukovou stopu…")
-        dub_track = out_dir / f"{stem}_CZ_dubbing.wav"
-        build_dub_track(segments, dub_track)
+        raw_dub_track = work / "dub_unmatched.wav"
+        dub_track = artifact_dir / f"{stem}_CZ_dubbing.wav"
+        build_dub_track(active, raw_dub_track)
+
+        loudness_metrics: dict[str, float] = {}
+        if self.loudness_match:
+            try:
+                self.log("Srovnávám hlasitost českého dabingu s originální řečí ve stejných SRT oknech…")
+                loudness_metrics = match_dub_loudness_to_original(
+                    video,
+                    raw_dub_track,
+                    active,
+                    dub_track,
+                    offset_lu=self.loudness_offset_lu,
+                    log=self.log,
+                )
+            except MediaError as exc:
+                self.log(f"Varování: automatické srovnání hlasitosti selhalo: {exc}")
+                shutil.copy2(raw_dub_track, dub_track)
+        else:
+            shutil.copy2(raw_dub_track, dub_track)
+
         self.progress(90)
+        self.log("Vytvářím kombinovaný mix: originální pozadí + český hlas…")
+        mixed_raw = work / "mixed_unmatched.wav"
+        mixed_wav = artifact_dir / f"{stem}_CZ_mix.wav"
+        build_mixed_track(video, dub_track, active, mixed_raw, log=self.log)
+        shutil.copy2(mixed_raw, mixed_wav)
 
-        self.log("Vytvářím hlavní MP4 se dvěma zvukovými stopami…")
-        final_dual = out_dir / f"{stem}_CZ_dubbed.mp4"
-        mux_video_dual_audio(video, dub_track, final_dual, log=self.log)
-        result = {"dual_audio_video": str(final_dual), "audio": str(dub_track)}
-        self.progress(96)
+        self.progress(94)
+        self.log("Vytvářím hlavní MP4 se třemi zvukovými stopami…")
+        final_video = out_dir / f"{stem}_CZ_dubbed.mp4"
+        mux_video_three_audio(video, dub_track, mixed_wav, final_video, log=self.log)
 
+        result: dict[str, str] = {"video": str(final_video)}
+        if save_support_files:
+            result.update({
+                "audio": str(dub_track),
+                "mixed_audio": str(mixed_wav),
+                "project": str(project_path),
+                "subtitles": str(artifact_dir / f"{stem}_CZ_dubbing.srt"),
+            })
+        if loudness_metrics:
+            result["loudness"] = (
+                f"original {loudness_metrics['original_dialogue_lufs']:.1f} LUFS, "
+                f"CZ before {loudness_metrics['dub_dialogue_lufs_before']:.1f} LUFS, "
+                f"gain {loudness_metrics['gain_db']:+.1f} dB"
+            )
+
+        if failed:
+            result["failed_segments"] = ", ".join(failed)
+            self.log(
+                "VAROVÁNÍ: některé segmenty selhaly a ve výsledné stopě jsou tiché: "
+                + ", ".join(failed)
+            )
+
+        self.progress(97)
         if generate_cz_only:
             self.log("Vytvářím doplňkovou variantu pouze s českým hlasem…")
-            cz_only = out_dir / f"{stem}_CZ_only.mp4"
+            cz_only = artifact_dir / f"{stem}_CZ_only.mp4"
             try:
                 mux_video_cz_only(video, dub_track, cz_only, log=self.log)
                 result["cz_only_video"] = str(cz_only)
@@ -337,6 +821,11 @@ class DubberPipeline:
                 self.log(f"Varování: CZ-only variantu se nepodařilo vytvořit: {exc}")
 
         safe_rmtree(work)
+        if not save_support_files:
+            self.log("Uložen pouze finální MP4; pracovní WAV, CZ SRT a projektové soubory odstraněny.")
         self.progress(100)
-        self.log("Hotovo – hlavní MP4 obsahuje původní zvuk a český dabing jako dvě samostatné stopy.")
+        self.log(
+            "Hotovo – hlavní MP4 obsahuje vždy tři audio stopy: "
+            "Original + Český dabing + Český mix."
+        )
         return result
