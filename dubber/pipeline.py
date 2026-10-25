@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
 import time
@@ -268,6 +269,24 @@ class DubberPipeline:
         }
         path.write_text(json.dumps(project_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    @staticmethod
+    def _output_stem(out_dir: Path, video: str, profile: str, segment_limit: int) -> str:
+        """Keep different voices, previews and repeated runs independent."""
+        voice = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(profile or "").strip()).strip("_") or "voice"
+        voice = voice[:48]
+        base = f"{Path(video).stem}_CZ_{voice}"
+        if segment_limit:
+            base += f"_test{segment_limit}"
+        candidate = base
+        index = 2
+        while any((out_dir / (candidate + suffix)).exists() for suffix in (
+            "_CZ_dubbed.mp4", "_CZ_dubbing.wav", "_CZ_mix.wav",
+            "_CZ_dubbing.srt", "_dubbing_project.json", "_voice_instruction.txt",
+        )):
+            candidate = f"{base}_{index}"
+            index += 1
+        return candidate
+
     def render(
         self,
         video: str,
@@ -276,10 +295,12 @@ class DubberPipeline:
         output_dir: str,
         generate_cz_only: bool = True,
         generate_mixed: bool = True,
+        segment_limit: int = 0,
     ) -> dict[str, str]:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        stem = Path(video).stem
+        stem = self._output_stem(out_dir, video, self.xtts_default_profile, segment_limit)
+        self.log(f"Výstupní varianta: {stem}")
         project_path = out_dir / f"{stem}_dubbing_project.json"
 
         work = Path(tempfile.gettempdir()) / f"dubber_{uuid.uuid4().hex[:8]}"
