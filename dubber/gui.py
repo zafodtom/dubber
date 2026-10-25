@@ -5,6 +5,8 @@ import os
 import re
 import tempfile
 import threading
+import time
+from datetime import datetime, timedelta
 import traceback
 from dataclasses import asdict
 from pathlib import Path
@@ -76,6 +78,14 @@ class Worker(QObject):
     @Slot()
     def run(self) -> None:
         segments: list[DubbingSegment] = []
+        timed_video = self.mode in {"full", "render"}
+        started_at = datetime.now().astimezone() if timed_video else None
+        start_clock = time.monotonic() if timed_video else None
+        if started_at is not None:
+            self.log.emit(
+                f"Video {Path(self.params['video']).name}: začátek zpracování "
+                f"{started_at:%Y-%m-%d %H:%M:%S}"
+            )
         try:
             p = self.params
 
@@ -183,6 +193,13 @@ class Worker(QObject):
                 self.segments_updated.emit([asdict(s) for s in segments])
             self.failed.emit(traceback.format_exc())
         finally:
+            if start_clock is not None:
+                ended_at = datetime.now().astimezone()
+                elapsed = timedelta(seconds=int(round(time.monotonic() - start_clock)))
+                self.log.emit(
+                    f"Video {Path(self.params['video']).name}: konec zpracování "
+                    f"{ended_at:%Y-%m-%d %H:%M:%S} | celkový čas: {elapsed}"
+                )
             self.done.emit()
 
 
