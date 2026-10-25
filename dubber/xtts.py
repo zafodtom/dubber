@@ -625,7 +625,7 @@ class XttsSession:
         profile_hash = profile.reference_hash()
         request_id = uuid.uuid4().hex
         combined_speed = max(0.5, min(2.0, float(profile.speed) * float(speed)))
-        seed_material = f"{profile.name}|{profile_hash}|{text}|variant:{int(seed_variant)}".encode("utf-8")
+        seed_material = (f"{profile.name}|{profile_hash}|{text}" + (f"|variant:{int(seed_variant)}" if seed_variant else "")).encode("utf-8")
         seed = int.from_bytes(__import__("hashlib").sha256(seed_material).digest()[:4], "big") & 0x7FFFFFFF
         payload = {
             "op": "synthesize",
