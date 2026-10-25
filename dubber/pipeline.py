@@ -296,16 +296,17 @@ class DubberPipeline:
         generate_cz_only: bool = True,
         generate_mixed: bool = True,
         segment_limit: int = 0,
+        save_support_files: bool = True,
     ) -> dict[str, str]:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         stem = self._output_stem(out_dir, video, self.xtts_default_profile, segment_limit)
         self.log(f"Výstupní varianta: {stem}")
-        project_path = out_dir / f"{stem}_dubbing_project.json"
-
         work = Path(tempfile.gettempdir()) / f"dubber_{uuid.uuid4().hex[:8]}"
         audio_dir = work / "a"
         audio_dir.mkdir(parents=True, exist_ok=True)
+        artifact_dir = out_dir if save_support_files else work
+        project_path = artifact_dir / f"{stem}_dubbing_project.json"
 
         self.log(f"Pracovní audio: {work}")
         self.log(
@@ -313,8 +314,8 @@ class DubberPipeline:
             f"profil: {self.xtts_default_profile or '-'} | cache: {'ano' if self.cache_enabled else 'ne'}"
         )
 
-        write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
-        (out_dir / f"{stem}_voice_instruction.txt").write_text(voice_instruction, encoding="utf-8")
+        write_srt(artifact_dir / f"{stem}_CZ_dubbing.srt", segments)
+        (artifact_dir / f"{stem}_voice_instruction.txt").write_text(voice_instruction, encoding="utf-8")
 
         total = max(1, len(segments))
         failed: list[str] = []
@@ -547,7 +548,7 @@ class DubberPipeline:
             self.log(f"Pracovní audio ponecháno kvůli chybě: {work}")
             raise
 
-        write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
+        write_srt(artifact_dir / f"{stem}_CZ_dubbing.srt", segments)
         self._save_project(
             path=project_path,
             video=video,
@@ -561,12 +562,12 @@ class DubberPipeline:
 
         # Text may have been timing-adapted during local XTTS rendering.
         # Rewrite the exported subtitle file with the actually selected wording.
-        write_srt(out_dir / f"{stem}_CZ_dubbing.srt", segments)
+        write_srt(artifact_dir / f"{stem}_CZ_dubbing.srt", segments)
 
         self.progress(84)
         self.log("Skládám českou zvukovou stopu…")
         raw_dub_track = work / "dub_unmatched.wav"
-        dub_track = out_dir / f"{stem}_CZ_dubbing.wav"
+        dub_track = artifact_dir / f"{stem}_CZ_dubbing.wav"
         build_dub_track(active, raw_dub_track)
 
         loudness_metrics: dict[str, float] = {}
@@ -590,7 +591,7 @@ class DubberPipeline:
         self.progress(90)
         self.log("Vytvářím kombinovaný mix: originální pozadí + český hlas…")
         mixed_raw = work / "mixed_unmatched.wav"
-        mixed_wav = out_dir / f"{stem}_CZ_mix.wav"
+        mixed_wav = artifact_dir / f"{stem}_CZ_mix.wav"
         build_mixed_track(video, dub_track, active, mixed_raw, log=self.log)
         shutil.copy2(mixed_raw, mixed_wav)
 
@@ -599,12 +600,14 @@ class DubberPipeline:
         final_video = out_dir / f"{stem}_CZ_dubbed.mp4"
         mux_video_three_audio(video, dub_track, mixed_wav, final_video, log=self.log)
 
-        result: dict[str, str] = {
-            "video": str(final_video),
-            "audio": str(dub_track),
-            "mixed_audio": str(mixed_wav),
-            "project": str(project_path),
-        }
+        result: dict[str, str] = {"video": str(final_video)}
+        if save_support_files:
+            result.update({
+                "audio": str(dub_track),
+                "mixed_audio": str(mixed_wav),
+                "project": str(project_path),
+                "subtitles": str(artifact_dir / f"{stem}_CZ_dubbing.srt"),
+            })
         if loudness_metrics:
             result["loudness"] = (
                 f"original {loudness_metrics['original_dialogue_lufs']:.1f} LUFS, "
@@ -622,7 +625,7 @@ class DubberPipeline:
         self.progress(97)
         if generate_cz_only:
             self.log("Vytvářím doplňkovou variantu pouze s českým hlasem…")
-            cz_only = out_dir / f"{stem}_CZ_only.mp4"
+            cz_only = artifact_dir / f"{stem}_CZ_only.mp4"
             try:
                 mux_video_cz_only(video, dub_track, cz_only, log=self.log)
                 result["cz_only_video"] = str(cz_only)
@@ -630,6 +633,8 @@ class DubberPipeline:
                 self.log(f"Varování: CZ-only variantu se nepodařilo vytvořit: {exc}")
 
         safe_rmtree(work)
+        if not save_support_files:
+            self.log("Uložen pouze finální MP4; pracovní WAV, CZ SRT a projektové soubory odstraněny.")
         self.progress(100)
         self.log(
             "Hotovo – hlavní MP4 obsahuje vždy tři audio stopy: "
