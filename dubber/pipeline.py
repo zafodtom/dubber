@@ -218,6 +218,7 @@ class DubberPipeline:
         seg: DubbingSegment,
         session: XttsSession,
         speed: float,
+        seed_variant: int = 0,
     ) -> dict:
         profile_name = seg.voice_profile or self.xtts_default_profile
         return {
@@ -228,6 +229,7 @@ class DubberPipeline:
             "profile": session.profile_identity(profile_name),
             "language": "cs",
             "speed": round(float(speed), 4),
+            "seed_variant": seed_variant,
         }
 
     def _synthesize_cached(
@@ -238,8 +240,9 @@ class DubberPipeline:
         raw: Path,
         available: float,
         speed: float,
+        seed_variant: int = 0,
     ) -> tuple[TTSTake, str]:
-        payload = self._cache_payload(seg=seg, session=session, speed=speed)
+        payload = self._cache_payload(seg=seg, session=session, speed=speed, seed_variant=seed_variant)
         cache_key = self.cache.key(payload)
 
         if self.cache_enabled and seg.id not in self.force_segment_ids:
@@ -266,6 +269,7 @@ class DubberPipeline:
             segment_id=seg.id,
             voice_profile=seg.voice_profile or self.xtts_default_profile,
             speed=speed,
+            seed_variant=seed_variant,
         )
         if not take.generation_seconds:
             take.generation_seconds = time.perf_counter() - started
@@ -402,6 +406,7 @@ class DubberPipeline:
                     best_error = float("inf")
                     best_text = seg.czech_text
                     adaptations_done = 0
+                    seed_variant = 0
 
                     try:
                         for attempt in range(4):
@@ -415,6 +420,7 @@ class DubberPipeline:
                                 raw=raw,
                                 available=available,
                                 speed=native_speed,
+                                seed_variant=seed_variant,
                             )
 
                             raw_duration = wav_duration(raw)
@@ -503,6 +509,16 @@ class DubberPipeline:
                             requested_speed = native_speed * min(ratio, 1.15)
                             next_speed = min(1.20, requested_speed)
                             if abs(next_speed - native_speed) < 0.025:
+                                # A new seed can avoid a pathological long
+                                # vocalization or trailing noise in short turns.
+                                if (len(seg.czech_text) <= 25 and ratio > 1.25
+                                        and seed_variant == 0 and attempt < 3):
+                                    seed_variant = 1
+                                    self.log(
+                                        "  XTTS krátká replika: zkouším alternativní seed "
+                                        "kvůli neobvykle dlouhému výstupu."
+                                    )
+                                    continue
                                 break
                             native_speed = next_speed
                             self.log(
