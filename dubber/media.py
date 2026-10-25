@@ -242,6 +242,14 @@ def natural_slowdown_factor(duration: float, available: float) -> float:
     return max(0.84, min(1.0, duration / (available * 0.88)))
 
 
+def bounded_tempo_factor(duration: float, available: float, maximum: float) -> tuple[float, bool]:
+    """Never demand an accelerated delivery beyond the user's quality cap."""
+    if duration <= 0 or available <= 0 or maximum < 1.0:
+        raise ValueError("Neplatné parametry časování.")
+    required = duration / available
+    return min(max(1.0, required), maximum), required > maximum
+
+
 def change_tempo(src: str | Path, dst: str | Path, factor: float) -> None:
     factor = max(0.5, min(100.0, factor))
     _run(["-i", str(src), "-af", f"atempo={factor:.8f}", "-c:a", "pcm_s16le", str(dst)])
