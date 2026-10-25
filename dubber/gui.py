@@ -110,7 +110,8 @@ class Worker(QObject):
 
             if self.mode == "xtts_test":
                 profiles = XttsProfileStore().available()
-                output = Path(tempfile.gettempdir()) / "dubber_xtts_voice_test.wav"
+                test_name = "dubber_moss_voice_test.wav" if p.get("tts_provider") == "moss" else "dubber_xtts_voice_test.wav"
+                output = Path(tempfile.gettempdir()) / test_name
                 if p.get("tts_provider") == "moss":
                     session_factory = MossSession(
                         profiles=profiles, default_profile=p["xtts_profile"],
@@ -507,7 +508,7 @@ class MainWindow(QMainWindow):
         script_tab = QWidget()
         script_lay = QVBoxLayout(script_tab)
         script_lay.addWidget(QLabel(
-            "Hlas generuje pouze lokální XTTS-v2. OpenAI se používá jen pro překlad EN→CZ, pokud chybí české SRT."
+            "Hlas generuje lokální XTTS-v2 nebo MOSS-TTS. OpenAI se používá jen pro překlad EN→CZ, pokud chybí české SRT."
         ))
 
         self.table = QTableWidget(0, 8)
