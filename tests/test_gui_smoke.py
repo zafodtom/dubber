@@ -44,3 +44,42 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+
+def test_queue_captures_snapshot_of_current_inputs(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+
+    video1 = tmp_path / "one.mp4"
+    video2 = tmp_path / "two.mp4"
+    cz1 = tmp_path / "one.cs.srt"
+    out = tmp_path / "out"
+    video1.write_bytes(b"video")
+    video2.write_bytes(b"video")
+    cz1.write_text("1\n00:00:00,000 --> 00:00:01,000\nAhoj.\n", encoding="utf-8")
+    out.mkdir()
+
+    if window.xtts_profile.findText("Queue Voice") < 0:
+        window.xtts_profile.addItem("Queue Voice")
+    window.xtts_profile.setCurrentText("Queue Voice")
+    window.video.setText(str(video1))
+    window.cz_srt.setText(str(cz1))
+    window.en_srt.setText("")
+    window.output.setText(str(out))
+
+    window._queue_add_current()
+    assert len(window.queue_jobs) == 1
+    assert window.queue_jobs[0]["params"]["video"] == str(video1)
+    assert window.queue_jobs[0]["params"]["xtts_profile"] == "Queue Voice"
+
+    window.video.setText(str(video2))
+    assert window.queue_jobs[0]["params"]["video"] == str(video1)
+    assert window.queue_table.item(0, 0).text() == "Čeká"
+
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
