@@ -668,3 +668,52 @@ def test_timing_adaptation_does_not_rewrite_overlong_take(tmp_path, monkeypatch)
     assert calls["count"] >= 1
     assert seg.czech_text == "Dlouhá replika."
     assert 1.90 <= seg.audio_duration <= 2.10
+
+
+
+def test_video_only_mode_leaves_no_sidecar_files(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    pipe = DubberPipeline(
+        api_key="",
+        text_model="gpt-5.6-luna",
+        xtts_default_profile="Female 1",
+        cache_enabled=False,
+    )
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: _FakeXtts())
+
+    result = pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[_segment("Český dabing.")],
+        voice_instruction="",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+        save_support_files=False,
+    )
+
+    assert set(result) == {"video", "loudness"}
+    assert Path(result["video"]).is_file()
+    assert list(tmp_path.iterdir()) == [Path(result["video"])]
+
+
+def test_support_files_include_only_czech_srt(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    pipe = DubberPipeline(
+        api_key="",
+        text_model="gpt-5.6-luna",
+        xtts_default_profile="Female 1",
+        cache_enabled=False,
+    )
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: _FakeXtts())
+    result = pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[_segment("České titulky.")],
+        voice_instruction="",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+        save_support_files=True,
+    )
+
+    subtitles = Path(result["subtitles"])
+    assert subtitles.is_file()
+    assert "České titulky." in subtitles.read_text(encoding="utf-8-sig")
+    assert not any(path.name.endswith("_EN_dubbing.srt") for path in tmp_path.iterdir())
