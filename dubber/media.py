@@ -307,6 +307,39 @@ def _frame_levels_db(path: str | Path, frame_ms: float = 10.0) -> tuple[int, lis
     return rate, samples, frame, levels
 
 
+def detect_xtts_tail_burst(
+    wav_path: str | Path,
+    *,
+    frame_ms: float = 10.0,
+) -> bool:
+    """Flag an isolated, speech-level tail after a long quiet gap.
+
+    This is a conservative heuristic, not speech recognition: a flagged take
+    is a regeneration candidate, never automatically clipped.
+    """
+    rate, samples, frame, levels = _frame_levels_db(wav_path, frame_ms=frame_ms)
+    if not samples or len(levels) < 35:
+        return False
+    frame_seconds = frame / rate
+    last_frames = max(1, int(0.75 / frame_seconds))
+    quiet_frames = max(1, int(0.18 / frame_seconds))
+    burst_frames = max(1, int(0.08 / frame_seconds))
+    # Relative threshold tolerates both quiet and loud voice profiles.
+    speech_level = sorted(levels)[int(len(levels) * 0.80)]
+    loud = max(-42.0, speech_level - 10.0)
+    quiet = min(-48.0, loud - 14.0)
+    start = max(quiet_frames, len(levels) - last_frames)
+    for i in range(start, len(levels) - burst_frames + 1):
+        if not all(v <= quiet for v in levels[i - quiet_frames:i]):
+            continue
+        if not all(v >= loud for v in levels[i:i + burst_frames]):
+            continue
+        # There must have been real speech BEFORE the suspicious gap.
+        if any(v >= loud for v in levels[:i - quiet_frames]):
+            return True
+    return False
+
+
 def _adaptive_threshold_db(levels: list[float]) -> float:
     useful = sorted(v for v in levels if math.isfinite(v))
     if not useful:
