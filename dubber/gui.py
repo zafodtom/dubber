@@ -24,6 +24,7 @@ from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
 from .pipeline import DubberPipeline
 from .tts_provider import GenerationCancelled
+from .moss import MossSession
 from .xtts import (
     MODEL_DOWNLOAD_GB,
     XttsManager,
@@ -110,14 +111,16 @@ class Worker(QObject):
             if self.mode == "xtts_test":
                 profiles = XttsProfileStore().available()
                 output = Path(tempfile.gettempdir()) / "dubber_xtts_voice_test.wav"
-                with XttsSession(
-                    home=p["xtts_home"],
-                    device=p["xtts_device"],
-                    profiles=profiles,
-                    default_profile=p["xtts_profile"],
-                    log=self.log.emit,
-                    cancel=self.cancel_event.is_set,
-                ) as session:
+                if p.get("tts_provider") == "moss":
+                    session_factory = MossSession(
+                        profiles=profiles, default_profile=p["xtts_profile"],
+                        log=self.log.emit, cancel=self.cancel_event.is_set)
+                else:
+                    session_factory = XttsSession(
+                        home=p["xtts_home"], device=p["xtts_device"],
+                        profiles=profiles, default_profile=p["xtts_profile"],
+                        log=self.log.emit, cancel=self.cancel_event.is_set)
+                with session_factory as session:
                     take = session.synthesize(
                         "Toto je test lokálního českého hlasu v aplikaci Dubber.",
                         output,
@@ -139,6 +142,7 @@ class Worker(QObject):
                 xtts_home=p["xtts_home"],
                 xtts_device=p["xtts_device"],
                 xtts_default_profile=p["xtts_profile"],
+                tts_provider=p.get("tts_provider", "xtts"),
                 xtts_speed=p["xtts_speed"],
                 xtts_compact_pauses=p["xtts_compact_pauses"],
                 match_srt_duration=p["match_srt_duration"],
@@ -378,6 +382,10 @@ class MainWindow(QMainWindow):
         form.addRow("Maximální finální zrychlení (při překročení může řeč přesahovat)", self.max_tempo_factor)
         form.addRow("Cache", self.cache_enabled)
 
+        self.tts_provider = QComboBox()
+        self.tts_provider.addItem("XTTS-v2 (stabilní)", "xtts")
+        self.tts_provider.addItem("MOSS-TTS 4B (experiment, CPU)", "moss")
+
         self.xtts_home = FileRow("dir", "", optional=True)
         self.xtts_device = QComboBox()
         self.xtts_device.addItem("Auto", "auto")
@@ -430,6 +438,7 @@ class MainWindow(QMainWindow):
         xtts_actions_lay.addWidget(self.xtts_test_btn)
         xtts_actions_lay.addWidget(self.xtts_check_btn)
 
+        form.addRow("Hlasový engine", self.tts_provider)
         form.addRow("XTTS data / model", self.xtts_home)
         form.addRow("XTTS stav", self.xtts_status)
         form.addRow("XTTS zařízení", self.xtts_device)
@@ -446,7 +455,9 @@ class MainWindow(QMainWindow):
 
         info = QLabel(
             "XTTS-v2 běží v odděleném Python prostředí. Model se načte jednou pro celou dávku; "
-            "referenční hlas se klonuje z WAV a jeho embedding se v rámci dávky znovu používá."
+            "referenční hlas se klonuje z WAV a jeho embedding se v rámci dávky znovu používá. "
+            "MOSS běží samostatně v .venv-moss; vlastní XTTS profily s WAV lze použít i pro MOSS. "
+            "Vestavěné hlasy Coqui bez WAV se v MOSS nahradí výchozím hlasem."
         )
         info.setWordWrap(True)
         form.addRow("", info)
@@ -616,6 +627,8 @@ class MainWindow(QMainWindow):
         self.max_tempo_factor.setValue(float(data.get("max_tempo_factor", 1.25)))
         self.cache_enabled.setChecked(bool(data.get("cache_enabled", True)))
 
+        provider_index = self.tts_provider.findData(data.get("tts_provider", "xtts"))
+        self.tts_provider.setCurrentIndex(provider_index if provider_index >= 0 else 0)
         self.xtts_home.setText(data.get("xtts_home", str(default_xtts_home())))
         device_i = self.xtts_device.findData(data.get("xtts_device", "auto"))
         self.xtts_device.setCurrentIndex(device_i if device_i >= 0 else 0)
@@ -651,6 +664,7 @@ class MainWindow(QMainWindow):
             "ai_directing": self.ai_directing.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
+            "tts_provider": self.tts_provider.currentData() or "xtts",
             "xtts_home": self.xtts_home.text(),
             "xtts_device": self.xtts_device.currentData() or "auto",
             "xtts_profile": self.xtts_profile.currentText(),
@@ -693,6 +707,7 @@ class MainWindow(QMainWindow):
             "ai_directing": self.ai_directing.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
+            "tts_provider": self.tts_provider.currentData() or "xtts",
             "xtts_home": self.xtts_home.text() or str(default_xtts_home()),
             "xtts_device": self.xtts_device.currentData() or "auto",
             "xtts_profile": self.xtts_profile.currentText(),
