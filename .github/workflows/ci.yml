@@ -1,11 +1,18 @@
 name: CI
 
+# Explicitly manual: local test_local.bat is the normal feedback loop.
 on:
-  push:
-    branches:
-      - feature/**
-  pull_request:
   workflow_dispatch:
+    inputs:
+      build_windows:
+        description: 'Build and upload Windows EXE after tests'
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: dubber-manual-ci
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -25,6 +32,7 @@ jobs:
         run: python -m pytest -q
 
   build-windows:
+    if: inputs.build_windows
     needs: test
     runs-on: windows-latest
     steps:
