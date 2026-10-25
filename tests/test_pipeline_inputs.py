@@ -218,3 +218,25 @@ def test_prepare_runs_optional_directing_pass(tmp_path: Path, monkeypatch) -> No
     assert segments[0].czech_text == "Ahoj."
     assert '"pace":"slow"' in segments[0].delivery
     assert instruction == "Natural Czech voice."
+
+
+def test_alternate_seed_uses_distinct_cache_identity() -> None:
+    from dubber.models import DubbingSegment
+
+    class DummySession:
+        model_id = "xtts-test"
+
+        def profile_identity(self, profile):
+            return {"name": profile}
+
+    pipe = _pipe()
+    pipe.xtts_default_profile = "Voice"
+    seg = DubbingSegment(id="000", start=0.0, end=2.0,
+                         source_text="Hello", czech_text="Ahoj.")
+    primary = pipe._cache_payload(seg=seg, session=DummySession(), speed=1.08)
+    alternative = pipe._cache_payload(
+        seg=seg, session=DummySession(), speed=1.08, seed_variant=1,
+    )
+    assert "seed_variant" not in primary
+    assert alternative["seed_variant"] == 1
+    assert pipe.cache.key(primary) != pipe.cache.key(alternative)
