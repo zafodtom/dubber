@@ -1,6 +1,6 @@
 """Isolated CPU-only MOSS-TTS Local 4B v1.5 comparison for Dubber.
 
-Requires a separate experimental Python environment with torch, torchaudio,
+Requires a separate experimental Python environment with torch, soundfile,
 transformers and accelerate. No imports from those packages occur in --dry-run.
 The existing XTTS environment and Dubber settings are never modified.
 """
@@ -74,7 +74,7 @@ def run(args: argparse.Namespace) -> None:
 
     # Import only when actual generation is explicitly requested.
     import torch
-    import torchaudio
+    import soundfile as sf
     from transformers import AutoModel, AutoProcessor
 
     if args.threads:
@@ -136,7 +136,8 @@ def run(args: argparse.Namespace) -> None:
             raise RuntimeError(f"Neočekávaný tvar audio tensoru: {tuple(audio.shape)}")
         path = args.output / f"{safe_name(row['id'])}_moss.wav"
         sample_rate = int(processor.model_config.sampling_rate)
-        torchaudio.save(str(path), audio, sample_rate)
+        # SoundFile writes PCM WAV without TorchCodec/FFmpeg DLL dependencies on Windows.
+        sf.write(str(path), audio.to(torch.float32).numpy().T, sample_rate, subtype="PCM_16")
         duration = audio.shape[-1] / sample_rate
         elapsed = time.perf_counter() - started
         report["results"].append({
