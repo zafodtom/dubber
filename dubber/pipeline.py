@@ -13,6 +13,7 @@ from typing import Callable
 from .media import (
     MediaError,
     build_dub_track,
+    bounded_tempo_factor,
     build_mixed_track,
     change_tempo,
     detect_speech_onset,
@@ -594,8 +595,10 @@ class DubberPipeline:
 
                         if duration > available * 1.03:
                             required_factor = duration / available
-                            post_factor = min(required_factor, self.max_tempo_factor)
-                            if required_factor > self.max_tempo_factor:
+                            post_factor, exceeded_tempo_cap = bounded_tempo_factor(
+                                duration, available, self.max_tempo_factor
+                            )
+                            if exceeded_tempo_cap:
                                 seg.timing_warning = (
                                     f"Replika se nevejde do okna bez nepřirozeného zrychlení: "
                                     f"{duration:.2f}/{available:.2f} s; potřebovala by "
