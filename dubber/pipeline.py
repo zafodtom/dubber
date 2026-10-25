@@ -451,7 +451,11 @@ class DubberPipeline:
                                     )
 
                             ratio = duration / available
-                            tail_burst = detect_xtts_tail_burst(trimmed)
+                            try:
+                                tail_burst = detect_xtts_tail_burst(trimmed)
+                            except (OSError, ValueError, MediaError) as exc:
+                                tail_burst = False
+                                self.log(f"  KONTROLA XTTS konce není dostupná: {exc}")
                             # Naturalness outweighs a cosmetically perfect time fit.
                             error = abs(1.0 - ratio) + (0.65 if tail_burst else 0.0)
                             if tail_burst:
@@ -589,11 +593,14 @@ class DubberPipeline:
                                 duration = rhythm["after"]
 
                         if duration > available * 1.03:
-                            post_factor = duration / available
-                            if post_factor > self.max_tempo_factor:
+                            required_factor = duration / available
+                            post_factor = min(required_factor, self.max_tempo_factor)
+                            if required_factor > self.max_tempo_factor:
                                 seg.timing_warning = (
-                                    f"Replika je i po úpravě rytmu stále dlouhá: {duration:.2f} s / "
-                                    f"{available:.2f} s; nutné atempo {post_factor:.3f}×."
+                                    f"Replika se nevejde do okna bez nepřirozeného zrychlení: "
+                                    f"{duration:.2f}/{available:.2f} s; potřebovala by "
+                                    f"{required_factor:.3f}×, omezeno na {post_factor:.3f}×. "
+                                    "Konec může přesáhnout časové okno a překrýt další repliku."
                                 )
                                 self.log("  VAROVÁNÍ: " + seg.timing_warning)
                             self.log(
@@ -643,11 +650,6 @@ class DubberPipeline:
                             self.log(
                                 f"  DIAG VAROVÁNÍ [{seg.id}]: "
                                 f"hlas začíná {onset:.2f} s po začátku SRT okna."
-                            )
-                        if post_factor > self.max_tempo_factor:
-                            self.log(
-                                f"  DIAG VAROVÁNÍ [{seg.id}]: "
-                                f"vysoké finální atempo {post_factor:.3f}×."
                             )
                         if onset is None:
                             self.log(f"  DIAG VAROVÁNÍ [{seg.id}]: nástup řeči nebyl detekován.")
