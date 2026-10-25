@@ -249,3 +249,22 @@ Finální zrychlení má nově výchozí limit 1,25× (při dříve uložené ho
 se použije zvolený limit). Při nedostatku času se řeč kvůli kvalitě může
 překrýt s další replikou; diagnostika na to upozorní. To je vhodné řešit
 úpravou české formulace nebo časování, ne automatickým zrychlením 2×.
+
+
+### Referenční režim přirozeného XTTS hlasu
+
+Po poslechovém testu Beauty Ray byl doplněn přepínač **Přirozený hlas XTTS
+(referenční režim bez úprav pauz a tempa)**. Je zapnutý jako výchozí
+i při aktualizaci starších nastavení, která tuto volbu dosud neobsahují.
+Tento režim použije základní XTTS speed 1,0×, nevkládá původní pauzy
+do českých slovních úseků, neupravuje rychlost hotové řeči přes atempo,
+nezkracuje vnitřní pauzy a nepřepisuje český scénář při retimingu.
+Ponechává kontrolu podezřelého konce a případný alternativní seed.
+Pokud replika překročí okno, je to vidět v diagnostice a může se
+překrýt s dalším dialogem. Režim je určen pro izolaci artefaktů samotného
+XTTS od artefaktů časových transformací, nikoli jako finální řešení
+synchronizace. Vypnutí přepínače vrátí původní adaptivní algoritmus.
+
+**Pozor:** Dříve explicitně uložené zapnutí AI režie zůstává zapnuté.
+Pro čistý A/B test vypněte zvlášť také **AI režie dabingu po překladu**
+a načtěte stejný uložený český scénář, abyste neporovnávali různé texty.
