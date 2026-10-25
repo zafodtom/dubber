@@ -23,7 +23,7 @@ Z kořene repozitáře na Windows spusť:
 .\setup_moss_experiment.bat
 ```
 
-Vyžaduje samostatně nainstalovaný Python 3.12 x64. Vznikne prostředí
+Použije Python 3.13 x64, pokud je dostupný; jinak Python 3.12 x64. Vznikne prostředí
 `.venv-moss`; nedotýká se `.venv` ani XTTS prostředí.
 Pokud MOSS/torchcodec potřebuje FFmpeg, zpřístupni systémový `ffmpeg` v PATH.
 Instalace prostředí nestahuje modelové váhy. Model se stáhne až při první syntéze.
