@@ -171,3 +171,50 @@ def test_czech_srt_stays_authoritative_with_vtt(tmp_path: Path) -> None:
     assert segments[0].czech_text == "Přesná česká věta."
     assert segments[0].locked_text is True
     assert segments[0].source_text == "Hello there."
+
+
+def test_delivery_pace_factor_is_bounded_and_ignores_invalid_notes() -> None:
+    from dubber.models import DubbingSegment
+
+    seg = DubbingSegment(id="000", start=0.0, end=2.0, source_text="Hello")
+    assert DubberPipeline._delivery_speed_factor(seg) == 1.0
+    seg.delivery = '{"pace":"slow","emotion":"intimate"}'
+    assert DubberPipeline._delivery_speed_factor(seg) == 0.96
+    seg.delivery = '{"pace":"brisk"}'
+    assert DubberPipeline._delivery_speed_factor(seg) == 1.04
+    seg.delivery = '{"pace":"extreme"}'
+    assert DubberPipeline._delivery_speed_factor(seg) == 1.0
+    seg.delivery = "{bad json"
+    assert DubberPipeline._delivery_speed_factor(seg) == 1.0
+
+
+def test_prepare_runs_optional_directing_pass(tmp_path: Path, monkeypatch) -> None:
+    en = tmp_path / "speech.srt"
+    en.write_text(
+        "1\\n00:00:01,000 --> 00:00:03,000\\nHello.\\n",
+        encoding="utf-8",
+    )
+    pipe = DubberPipeline(
+        api_key="sk-test",
+        text_model="gpt-5.6-luna",
+        ai_directing=True,
+    )
+    calls: list[str] = []
+
+    def fake_polish(segments, *args, **kwargs):
+        segments[0].czech_text = "Ahoj."
+        return segments
+
+    def fake_direct(segments, *args, **kwargs):
+        calls.append("direct")
+        segments[0].delivery = '{"pace":"slow","emotion":"warm"}'
+
+    monkeypatch.setattr(pipe.ai, "polish_segments", fake_polish)
+    monkeypatch.setattr(pipe.ai, "direct_segments", fake_direct)
+    monkeypatch.setattr(pipe.ai, "analyze_voice", lambda *args: "Natural Czech voice.")
+    segments, instruction = pipe.prepare(str(en), None, None, None)
+
+    assert calls == ["direct"]
+    assert segments[0].czech_text == "Ahoj."
+    assert '"pace":"slow"' in segments[0].delivery
+    assert instruction == "Natural Czech voice."
