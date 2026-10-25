@@ -728,6 +728,52 @@ def test_natural_voice_mode_preserves_take_without_pause_or_tempo_edits(tmp_path
     assert "Přirozený hlas přesahuje" in seg.timing_warning
 
 
+
+
+def test_natural_voice_retries_overlong_take_at_unchanged_speed(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+
+    class VariableXtts(_FakeXtts):
+        def __init__(self):
+            super().__init__()
+            self.speeds = []
+
+        def synthesize(self, text, output_wav, **kwargs):
+            self.counter["calls"] += 1
+            self.speeds.append(kwargs["speed"])
+            _write_wav(Path(output_wav), 5.0 if self.counter["calls"] == 1 else 2.0)
+            return TTSTake(
+                text_match=True,
+                refusal=False,
+                provider_id="xtts",
+                model_id=self.model_id,
+                device="cpu",
+                generation_seconds=0.1,
+            )
+
+    fake = VariableXtts()
+    pipe = DubberPipeline(
+        api_key="",
+        text_model="gpt-5.6-luna",
+        xtts_default_profile="Female 1",
+        natural_voice_mode=True,
+        cache_enabled=False,
+    )
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: fake)
+    seg = _segment("Mmm. Ano.")
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[seg],
+        voice_instruction="",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+        generate_mixed=False,
+    )
+    assert fake.counter["calls"] == 2
+    assert fake.speeds == [1.0, 1.0]
+    assert 1.98 <= seg.audio_duration <= 2.02
+
+
 def test_video_only_mode_leaves_no_sidecar_files(tmp_path, monkeypatch) -> None:
     _patch_media(monkeypatch)
     pipe = DubberPipeline(
