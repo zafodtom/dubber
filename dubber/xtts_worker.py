@@ -145,6 +145,7 @@ def _serve(home: Path, requested_device: str) -> int:
             text = str(cmd.get("text") or "")
             output = Path(str(cmd.get("output") or ""))
             reference = Path(str(cmd.get("reference_wav") or ""))
+            builtin_speaker = str(cmd.get("builtin_speaker") or "")
             profile_key = str(cmd.get("profile_key") or reference)
             seed = int(cmd.get("seed", 0))
             speed = float(cmd.get("speed", 1.0))
@@ -156,7 +157,7 @@ def _serve(home: Path, requested_device: str) -> int:
 
             if not text:
                 raise ValueError("XTTS dostal prázdný text.")
-            if not reference.exists():
+            if not builtin_speaker and not reference.exists():
                 raise FileNotFoundError(f"Referenční WAV nebyl nalezen: {reference}")
             if not output:
                 raise ValueError("Chybí výstupní WAV.")
@@ -175,7 +176,7 @@ def _serve(home: Path, requested_device: str) -> int:
             # the model config's tuned defaults (notably repetition penalty) and
             # lets Coqui handle sentence splitting safely.
             speaker_cache_id = "dubber_" + hashlib.sha256(profile_key.encode("utf-8")).hexdigest()[:20]
-            embedding_cached = speaker_cache_id in cached_profiles
+            embedding_cached = bool(builtin_speaker) or speaker_cache_id in cached_profiles
 
             # Long subtitle turns are safer when split at sentence boundaries.
             # Short single-sentence turns remain intact.
@@ -184,7 +185,7 @@ def _serve(home: Path, requested_device: str) -> int:
             output.parent.mkdir(parents=True, exist_ok=True)
             synth_kwargs = {
                 "text": text,
-                "speaker_name": speaker_cache_id,
+                "speaker_name": builtin_speaker or speaker_cache_id,
                 "language_name": "cs",
                 "speaker_wav": None if embedding_cached else [str(reference)],
                 "split_sentences": split_sentences,
@@ -201,7 +202,8 @@ def _serve(home: Path, requested_device: str) -> int:
                 wav = model_api.synthesizer.tts(**synth_kwargs)
                 model_api.synthesizer.save_wav(wav=wav, path=str(output))
 
-            cached_profiles.add(speaker_cache_id)
+            if not builtin_speaker:
+                cached_profiles.add(speaker_cache_id)
             elapsed = time.perf_counter() - started
             _emit(
                 {
