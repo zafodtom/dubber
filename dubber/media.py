@@ -777,6 +777,8 @@ def plan_dub_timing(
         overlap = previous_end - positions[i]
         if overlap <= 0:
             continue
+        # Tiny guard against millisecond rounding in FFmpeg adelay/atempo.
+        overlap += 0.015
 
         # The previous voice can move earlier only into genuinely free space.
         earliest = max(0.0, original[i - 1] - max_shift)
@@ -804,10 +806,11 @@ def plan_dub_timing(
         # Never truncate speech. Severe collisions cause a visible sync drift.
         if remaining > 0:
             positions[i] += remaining
-        if remaining > 0.25:
+        if positions[i] - original[i] > max_shift + 0.001:
             warnings.append(
-                f"Kolize {i}/{i+1}: posun další repliky nad běžný limit "
-                f"o {remaining:.2f} s (původní překryv {overlap:.2f} s)."
+                f"POZOR – Kolize {i}/{i+1}: výsledný posun další repliky "
+                f"{positions[i] - original[i]:.2f} s překročil běžný limit "
+                f"{max_shift:.2f} s (překryv {overlap:.2f} s)."
             )
         else:
             warnings.append(
