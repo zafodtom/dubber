@@ -440,7 +440,7 @@ def test_locked_subtitle_window_is_exact_target_without_borrowing_gap() -> None:
     assert DubberPipeline._available_seconds(segments, 1) == pytest.approx(2.0)
 
 
-def test_short_xtts_take_is_not_post_stretched(tmp_path, monkeypatch) -> None:
+def test_short_xtts_take_gets_only_gentle_slowdown(tmp_path, monkeypatch) -> None:
     _patch_media(monkeypatch)
     calls = {"count": 0}
 
@@ -476,7 +476,9 @@ def test_short_xtts_take_is_not_post_stretched(tmp_path, monkeypatch) -> None:
     )
 
     assert calls["count"] == 1
-    assert 1.35 <= seg.audio_duration <= 1.45
+    # Mild slowdown is allowed, but not stretching to the full 2 s window.
+    assert 1.40 < seg.audio_duration < 1.80
+    assert seg.speed < 1.08
     assert seg.timing_warning
     assert "lexikálně kratší" in seg.timing_warning
 
@@ -621,7 +623,9 @@ def test_timing_adaptation_keeps_original_candidate_when_rewrites_are_worse(tmp_
 
     assert len(calls) == 3
     assert seg.czech_text == "Krátká replika."
-    assert 0.95 <= seg.audio_duration <= 1.05
+    # Original wording still wins; its audio may be slowed gently.
+    assert 1.05 < seg.audio_duration < 1.30
+    assert seg.speed < 1.08
 
 
 def test_timing_adaptation_does_not_rewrite_overlong_take(tmp_path, monkeypatch) -> None:
