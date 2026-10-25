@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from .models import DubbingSegment, seconds_to_ts
+from .scenario import read_scenario, write_scenario
 from .pipeline import DubberPipeline
 from .tts_provider import GenerationCancelled
 from .xtts import (
@@ -498,6 +499,12 @@ class MainWindow(QMainWindow):
         self.regen_btn = QPushButton("Regenerovat vybranou repliku")
         self.regen_btn.clicked.connect(self._regenerate_selected)
         row_actions.addWidget(self.regen_btn)
+        self.save_scenario_btn = QPushButton("Uložit český scénář…")
+        self.save_scenario_btn.clicked.connect(self._save_scenario)
+        row_actions.addWidget(self.save_scenario_btn)
+        self.load_scenario_btn = QPushButton("Načíst český scénář…")
+        self.load_scenario_btn.clicked.connect(self._load_scenario)
+        row_actions.addWidget(self.load_scenario_btn)
         row_actions.addStretch(1)
         script_lay.addLayout(row_actions)
         self.tabs.addTab(script_tab, "2. Dabingový scénář")
@@ -1081,6 +1088,46 @@ class MainWindow(QMainWindow):
             status_item = QTableWidgetItem(self._status_for_segment(s))
             status_item.setFlags(status_item.flags() & ~status_item.flags().ItemIsEditable)
             self.table.setItem(row, 7, status_item)
+
+    def _save_scenario(self) -> None:
+        if not self.segments:
+            QMessageBox.information(self, APP_NAME, "Nejdřív připravte český scénář.")
+            return
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Uložit český scénář", "", "Dubber scénář (*.json)"
+        )
+        if not filename:
+            return
+        try:
+            write_scenario(filename, self.video.text(), self._table_to_segments())
+            self._log(f"Český scénář uložen: {filename}")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            QMessageBox.warning(self, APP_NAME, f"Scénář nelze uložit: {exc}")
+
+    def _load_scenario(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Načíst český scénář", "", "Dubber scénář (*.json)"
+        )
+        if not filename:
+            return
+        try:
+            data = read_scenario(filename)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            QMessageBox.warning(self, APP_NAME, f"Scénář nelze načíst: {exc}")
+            return
+        self.video.setText(data["video"])
+        # Rendering an imported Czech script must not invoke new translation
+        # or timing-based text rewriting.
+        self.en_srt.setText("")
+        self.en_vtt.setText("")
+        self.cz_srt.setText("")
+        self.adapt_czech_timing.setChecked(False)
+        self._fill_table(data["segments"])
+        self.tabs.setCurrentIndex(1)
+        self._log(
+            f"Český scénář načten: {len(self.segments)} replik. "
+            "Použijte Vytvořit hotové video (bez nového překladu)."
+        )
 
     def _render_clicked(self) -> None:
         if not self.segments:
