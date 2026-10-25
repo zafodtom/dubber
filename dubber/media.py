@@ -231,6 +231,17 @@ def polish_xtts_audio(
     _run(["-i", str(src), "-af", filt, "-c:a", "pcm_s16le", str(dst)])
 
 
+def natural_slowdown_factor(duration: float, available: float) -> float:
+    """Gentle, bounded tempo reduction for an undersized Czech utterance.
+
+    A full fit to a long subtitle window sounds artificial. At most 16 %
+    slowdown is applied and remaining source pauses are handled separately.
+    """
+    if duration <= 0 or available <= 0 or duration >= available * 0.88:
+        return 1.0
+    return max(0.84, min(1.0, duration / (available * 0.88)))
+
+
 def change_tempo(src: str | Path, dst: str | Path, factor: float) -> None:
     factor = max(0.5, min(100.0, factor))
     _run(["-i", str(src), "-af", f"atempo={factor:.8f}", "-c:a", "pcm_s16le", str(dst)])
@@ -442,7 +453,7 @@ def transfer_source_pause_rhythm(
         # Never try to fill the whole SRT window with internal silence. Transfer
         # only part of the source pause budget; any remaining shortfall stays as
         # trailing silence after the Czech sentence.
-        max_extra_total = min(0.90, max(0.0, target - before) * 0.45)
+        max_extra_total = min(1.20, max(0.0, target - before) * 0.50)
         desired_pause_total = min(
             source_pause_total,
             current_pause_total + max_extra_total,
@@ -464,11 +475,11 @@ def transfer_source_pause_rhythm(
         # Avoid one pathological multi-second hole swallowing all extra time.
         # A single internal gap may grow only modestly. This preserves phrase
         # rhythm without creating multi-second holes between ordinary words.
-        desired = [min((b - a) + 0.30, max(b - a, d)) for (a, b), d in zip(dub_pauses, desired)]
+        desired = [min((b - a) + 0.40, max(b - a, d)) for (a, b), d in zip(dub_pauses, desired)]
         desired_sum = sum(desired)
         if desired_sum < desired_pause_total:
             remaining = desired_pause_total - desired_sum
-            room = [max(0.0, (b - a) + 0.30 - d) for (a, b), d in zip(dub_pauses, desired)]
+            room = [max(0.0, (b - a) + 0.40 - d) for (a, b), d in zip(dub_pauses, desired)]
             room_sum = sum(room)
             if room_sum > 0:
                 desired = [d + remaining * r / room_sum for d, r in zip(desired, room)]
