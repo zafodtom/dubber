@@ -83,6 +83,11 @@ def _patch_media(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         pipeline_module,
+        "mux_video_three_audio",
+        lambda video, dub, mixed, output, log=None: Path(output).write_bytes(b"mp4"),
+    )
+    monkeypatch.setattr(
+        pipeline_module,
         "mux_video_dual_audio",
         lambda video, dub, output, log=None: Path(output).write_bytes(b"mp4"),
     )
