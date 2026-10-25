@@ -17,6 +17,7 @@ from .media import (
     change_tempo,
     detect_speech_onset,
     match_dub_loudness_to_original,
+    natural_slowdown_factor,
     polish_xtts_audio,
     mux_video_cz_only,
     mux_video_dual_audio,
@@ -488,7 +489,23 @@ class DubberPipeline:
                         duration = best_duration
                         seg.czech_text = best_text
                         post_factor = 1.0
+                        slow_factor = 1.0
                         pause_added = 0.0
+
+                        # Gentle tempo adaptation BEFORE transferring natural pauses.
+                        # Never stretch a short line to fill a whole subtitle window:
+                        # this preserves intelligibility and leaves room for hesitation.
+                        if self.match_srt_duration:
+                            slow_factor = natural_slowdown_factor(duration, available)
+                            if slow_factor < 0.995:
+                                slowed = audio_dir / f"{seg.id}slow.wav"
+                                change_tempo(best_audio, slowed, slow_factor)
+                                shutil.copy2(slowed, best_audio)
+                                duration = wav_duration(best_audio)
+                                self.log(
+                                    f"  Přirozené zpomalení: atempo={slow_factor:.3f}× | "
+                                    f"výsledek {duration:.2f}/{available:.2f} s"
+                                )
 
                         # For short takes preserve spoken samples and expand
                         # only low-energy gaps according to the original speaker's
@@ -534,7 +551,7 @@ class DubberPipeline:
 
                         seg.audio_path = str(final_audio)
                         seg.audio_duration = wav_duration(final_audio)
-                        seg.speed = best_speed * post_factor
+                        seg.speed = best_speed * slow_factor * post_factor
                         seg.tts_model_used = take.model_id or speech.model_id
                         seg.cache_key = cache_key
                         seg.cache_hit = bool(take.cache_hit)
@@ -555,7 +572,7 @@ class DubberPipeline:
                             f"vybraný take={best_duration:.2f} s | "
                             f"pauzy odebráno={best_pause_compacted:.2f} s, "
                             f"přidáno={pause_added:.2f} s | "
-                            f"atempo={post_factor:.3f}× | "
+                            f"zpomalení={slow_factor:.3f}×, atempo={post_factor:.3f}× | "
                             f"výsledek={seg.audio_duration:.2f} s | "
                             f"nástup řeči={onset_display}"
                         )
@@ -614,6 +631,20 @@ class DubberPipeline:
             voice_instruction=voice_instruction,
             segments=segments,
         )
+
+        measured = [seg for seg in segments if seg.audio_duration > 0]
+        if measured:
+            window_total = sum(self._available_seconds(segments, i)
+                               for i, seg in enumerate(segments) if seg.audio_duration > 0)
+            audio_total = sum(seg.audio_duration for seg in measured)
+            occupancy = 100.0 * min(audio_total, window_total) / max(window_total, 0.01)
+            underfilled = sum(1 for seg in measured
+                              if seg.audio_duration < seg.window * 0.90)
+            self.log(
+                f"Časování souhrn: {len(measured)} replik | řeč {audio_total:.2f} s / "
+                f"okna {window_total:.2f} s | využití {occupancy:.1f} % | "
+                f"kratších než 90 % okna: {underfilled}"
+            )
 
         active = [s for s in segments if s.audio_path and Path(s.audio_path).exists()]
         if not active:
