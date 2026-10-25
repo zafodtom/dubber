@@ -605,8 +605,8 @@ class MainWindow(QMainWindow):
             "xtts_accept_cpml": self.xtts_accept_cpml.isChecked(),
             "loudness_match": self.loudness_match.isChecked(),
             "loudness_offset_lu": self.loudness_offset_lu.value(),
-            "mixed_output": self.mixed_output.isChecked(),
-            "cz_only": self.cz_only.isChecked(),
+            "mixed_output": True,
+            "cz_only": False,
         }
 
     def _validate(self, mode: str) -> bool:
