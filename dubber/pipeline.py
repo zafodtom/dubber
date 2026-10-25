@@ -19,6 +19,7 @@ from .media import (
     mux_video_cz_only,
     mux_video_dual_audio,
     mux_video_mixed,
+    mux_video_three_audio,
     safe_rmtree,
     soften_xtts_tail,
     transfer_source_pause_rhythm,
@@ -566,12 +567,21 @@ class DubberPipeline:
             shutil.copy2(raw_dub_track, dub_track)
 
         self.progress(90)
-        self.log("Vytvářím hlavní MP4 se dvěma zvukovými stopami…")
-        final_dual = out_dir / f"{stem}_CZ_dubbed.mp4"
-        mux_video_dual_audio(video, dub_track, final_dual, log=self.log)
+        self.log("Vytvářím kombinovaný mix: originální pozadí + český hlas…")
+        mixed_raw = work / "mixed_unmatched.wav"
+        mixed_wav = out_dir / f"{stem}_CZ_mix.wav"
+        build_mixed_track(video, dub_track, active, mixed_raw, log=self.log)
+        shutil.copy2(mixed_raw, mixed_wav)
+
+        self.progress(94)
+        self.log("Vytvářím hlavní MP4 se třemi zvukovými stopami…")
+        final_video = out_dir / f"{stem}_CZ_dubbed.mp4"
+        mux_video_three_audio(video, dub_track, mixed_wav, final_video, log=self.log)
+
         result: dict[str, str] = {
-            "dual_audio_video": str(final_dual),
+            "video": str(final_video),
             "audio": str(dub_track),
+            "mixed_audio": str(mixed_wav),
             "project": str(project_path),
         }
         if loudness_metrics:
@@ -587,24 +597,6 @@ class DubberPipeline:
                 "VAROVÁNÍ: některé segmenty selhaly a ve výsledné stopě jsou tiché: "
                 + ", ".join(failed)
             )
-        self.progress(94)
-
-        if generate_mixed:
-            self.log("Vytvářím kombinovaný mix: originální pozadí + český hlas…")
-            mixed_raw = work / "mixed_unmatched.wav"
-            mixed_wav = out_dir / f"{stem}_CZ_mix.wav"
-            mixed_video = out_dir / f"{stem}_CZ_mixed.mp4"
-            try:
-                build_mixed_track(video, dub_track, active, mixed_raw, log=self.log)
-                # Do not loudness-normalize the finished mix back down to the
-                # original dialogue. CZ is intentionally +3 dB over a heavily
-                # ducked original during the SRT speech windows.
-                shutil.copy2(mixed_raw, mixed_wav)
-                mux_video_mixed(video, mixed_wav, mixed_video, log=self.log)
-                result["mixed_audio"] = str(mixed_wav)
-                result["mixed_video"] = str(mixed_video)
-            except MediaError as exc:
-                self.log(f"Varování: kombinovaný CZ mix se nepodařilo vytvořit: {exc}")
 
         self.progress(97)
         if generate_cz_only:
@@ -619,7 +611,7 @@ class DubberPipeline:
         safe_rmtree(work)
         self.progress(100)
         self.log(
-            "Hotovo – hlavní MP4 má Original + čistý český dabing; "
-            "volitelně vznikl i kombinovaný mix s originálním pozadím."
+            "Hotovo – hlavní MP4 obsahuje vždy tři audio stopy: "
+            "Original + Český dabing + Český mix."
         )
         return result
