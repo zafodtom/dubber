@@ -40,6 +40,7 @@ from .subtitles import (
 from .tts_cache import TTSCache
 from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
 from .xtts import XttsProfileStore, XttsSession, default_xtts_home
+from .moss import MossSession
 
 LogFn = Callable[[str], None]
 ProgressFn = Callable[[int], None]
@@ -65,6 +66,7 @@ class DubberPipeline:
         max_tempo_factor: float = 1.25,
         cache_enabled: bool = True,
         force_segment_ids: set[str] | None = None,
+        tts_provider: str = "xtts",
         cancel: CancelFn | None = None,
         log: LogFn | None = None,
         progress: ProgressFn | None = None,
@@ -91,6 +93,9 @@ class DubberPipeline:
         self.progress = progress or (lambda _: None)
         self.cache = TTSCache()
         self.xtts_profiles = XttsProfileStore().available()
+        if tts_provider not in {"xtts", "moss"}:
+            raise ValueError("Neznámý hlasový engine.")
+        self.tts_provider = tts_provider
 
     def prepare(
         self,
@@ -208,6 +213,15 @@ class DubberPipeline:
         if self.cancel():
             raise GenerationCancelled()
 
+    def _tts_session(self):
+        if self.tts_provider == "moss":
+            return MossSession(
+                profiles=self.xtts_profiles,
+                default_profile=self.xtts_default_profile,
+                log=self.log, cancel=self.cancel,
+            )
+        return self._xtts_session()
+
     def _xtts_session(self) -> XttsSession:
         return XttsSession(
             home=self.xtts_home,
@@ -303,7 +317,7 @@ class DubberPipeline:
     ) -> None:
         project_data = {
             "video": str(Path(video).resolve()),
-            "tts_provider": "xtts",
+            "tts_provider": self.tts_provider,
             "text_model": self.text_model,
             "xtts_home": self.xtts_home,
             "xtts_device": self.xtts_device,
@@ -364,7 +378,8 @@ class DubberPipeline:
 
         self.log(f"Pracovní audio: {work}")
         self.log(
-            f"Hlasový engine: Local XTTS-v2 | zařízení: {self.xtts_device} | "
+            f"Hlasový engine: {self.tts_provider.upper()} | zařízení: "
+            f"{'cpu' if self.tts_provider == 'moss' else self.xtts_device} | "
             f"profil: {self.xtts_default_profile or '-'} | cache: {'ano' if self.cache_enabled else 'ne'}"
         )
 
@@ -376,7 +391,7 @@ class DubberPipeline:
         self.progress(26)
 
         try:
-            with self._xtts_session() as speech:
+            with self._tts_session() as speech:
                 for i, seg in enumerate(segments):
                     self._check_cancel()
                     available = self._available_seconds(segments, i)
@@ -386,6 +401,68 @@ class DubberPipeline:
                     seg.fallback_used = False
                     seg.fallback_reason = ""
                     seg.generation_seconds = 0.0
+
+                    if self.tts_provider == "moss":
+                        # MOSS has no XTTS-style speed/seed adaptation; one natural
+                        # generation per segment, cached by model, text and WAV hash.
+                        try:
+                            final_audio = audio_dir / f"{seg.id}.wav"
+                            profile_name = seg.voice_profile or self.xtts_default_profile
+                            payload = {
+                                "schema": 4, "provider": "moss",
+                                "model": speech.model_id, "text": seg.czech_text,
+                                "profile": speech.profile_identity(profile_name),
+                                "language": "cs", "seed_variant": seg.seed_variant,
+                            }
+                            cache_key = self.cache.key(payload)
+                            restored = (
+                                self.cache.restore(payload, final_audio)
+                                if self.cache_enabled and seg.id not in self.force_segment_ids
+                                else None
+                            )
+                            if restored is None:
+                                take = speech.synthesize(
+                                    seg.czech_text, final_audio,
+                                    target_seconds=available,
+                                    segment_id=seg.id, voice_profile=profile_name,
+                                    seed_variant=seg.seed_variant,
+                                )
+                                if self.cache_enabled:
+                                    self.cache.store(payload, final_audio, {
+                                        "provider_id": "moss",
+                                        "model_id": take.model_id,
+                                        "device": "cpu",
+                                        "generation_seconds": take.generation_seconds,
+                                    })
+                            else:
+                                take = TTSTake(provider_id="moss",
+                                               model_id=speech.model_id, device="cpu",
+                                               cache_hit=True)
+                            seg.audio_path = str(final_audio)
+                            seg.audio_duration = wav_duration(final_audio)
+                            seg.speed = 1.0
+                            seg.tts_model_used = speech.model_id
+                            seg.cache_key = cache_key
+                            seg.cache_hit = bool(take.cache_hit)
+                            seg.generation_seconds = float(take.generation_seconds)
+                            self.log(
+                                f"MOSS {i+1}/{total} [{seg.id}]: "
+                                f"{seg.audio_duration:.2f}/{available:.2f} s | "
+                                f"{'cache HIT' if take.cache_hit else f'CPU {take.generation_seconds:.1f} s'}"
+                            )
+                        except GenerationCancelled:
+                            raise
+                        except Exception as exc:
+                            seg.audio_path = ""
+                            seg.audio_duration = 0.0
+                            seg.generation_error = str(exc)
+                            failed.append(seg.id)
+                            self.log(f"CHYBA MOSS [{seg.id}]: {exc}")
+                        self._save_project(
+                            path=project_path, video=video,
+                            voice_instruction=voice_instruction, segments=segments)
+                        self.progress(26 + int(56 * (i + 1) / total))
+                        continue
 
                     profile_label = seg.voice_profile or self.xtts_default_profile
                     self.log(
