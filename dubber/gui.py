@@ -1164,8 +1164,16 @@ class MainWindow(QMainWindow):
         if row < 0 or row >= len(self.segments):
             QMessageBox.information(self, APP_NAME, "Vyberte v tabulce jednu repliku.")
             return
-        seg_id = self.segments[row]["id"]
-        self._log(f"Vynucuji regenerování segmentu {seg_id}; ostatní repliky použijí cache.")
+        seg = self.segments[row]
+        seg_id = seg["id"]
+        # Every manual retry uses a fresh deterministic variant. Keep the exact
+        # Czech wording/profile and leave all other segment variants untouched.
+        next_variant = int(seg.get("seed_variant", 0)) + 1
+        self._log(
+            f"Regeneruji segment {seg_id} s XTTS seed variantou {next_variant}; "
+            "text i profil zůstávají stejné, ostatní repliky použijí cache."
+        )
+        seg["seed_variant"] = next_variant
         self._start("regenerate", force_segment_ids={seg_id})
 
     def _start_utility(self, mode: str) -> None:
