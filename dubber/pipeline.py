@@ -90,7 +90,7 @@ class DubberPipeline:
         self.log = log or (lambda _: None)
         self.progress = progress or (lambda _: None)
         self.cache = TTSCache()
-        self.xtts_profiles = XttsProfileStore().load()
+        self.xtts_profiles = XttsProfileStore().available()
 
     def prepare(
         self,
