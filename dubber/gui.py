@@ -347,7 +347,7 @@ class MainWindow(QMainWindow):
         self.max_tempo_factor.setRange(1.05, 4.00)
         self.max_tempo_factor.setSingleStep(0.05)
         self.max_tempo_factor.setDecimals(2)
-        self.max_tempo_factor.setValue(1.50)
+        self.max_tempo_factor.setValue(1.25)
         self.max_tempo_factor.setSuffix("×")
 
         self.cache_enabled = QCheckBox("Používat persistentní XTTS cache")
@@ -359,7 +359,7 @@ class MainWindow(QMainWindow):
         form.addRow("", directing_info)
         form.addRow("CZ text a timing", self.adapt_czech_timing)
         form.addRow("", adapt_info)
-        form.addRow("Varování nad finálním zrychlením", self.max_tempo_factor)
+        form.addRow("Maximální finální zrychlení (při překročení může řeč přesahovat)", self.max_tempo_factor)
         form.addRow("Cache", self.cache_enabled)
 
         self.xtts_home = FileRow("dir", "", optional=True)
@@ -596,7 +596,7 @@ class MainWindow(QMainWindow):
         self.match_srt_duration.setChecked(bool(data.get("match_srt_duration", True)))
         self.adapt_czech_timing.setChecked(bool(data.get("adapt_czech_timing", False)))
         self.ai_directing.setChecked(bool(data.get("ai_directing", False)))
-        self.max_tempo_factor.setValue(float(data.get("max_tempo_factor", 1.50)))
+        self.max_tempo_factor.setValue(float(data.get("max_tempo_factor", 1.25)))
         self.cache_enabled.setChecked(bool(data.get("cache_enabled", True)))
 
         self.xtts_home.setText(data.get("xtts_home", str(default_xtts_home())))
