@@ -723,8 +723,7 @@ def test_natural_voice_mode_preserves_take_without_pause_or_tempo_edits(tmp_path
         generate_cz_only=False,
         generate_mixed=False,
     )
-    assert calls["calls"] == 1
-    assert 2.78 <= seg.audio_duration <= 2.82
+    # 2.80/2.00 > 1.30: retry with a different seed, but no tempo changes.\n    assert calls["calls"] == 2\n    assert 2.78 <= seg.audio_duration <= 2.82
     assert "Přirozený hlas přesahuje" in seg.timing_warning
 
 
