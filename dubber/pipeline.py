@@ -15,6 +15,7 @@ from .media import (
     build_dub_track,
     build_mixed_track,
     change_tempo,
+    detect_speech_onset,
     match_dub_loudness_to_original,
     polish_xtts_audio,
     mux_video_cz_only,
@@ -348,6 +349,8 @@ class DubberPipeline:
                     best_take: TTSTake | None = None
                     best_cache_key = ""
                     best_duration = 0.0
+                    best_raw_duration = 0.0
+                    best_pause_compacted = 0.0
                     best_speed = native_speed
                     best_error = float("inf")
                     best_text = seg.czech_text
@@ -367,12 +370,14 @@ class DubberPipeline:
                                 speed=native_speed,
                             )
 
+                            raw_duration = wav_duration(raw)
                             trim_edge_silence(raw, trimmed)
                             softened = audio_dir / f"{seg.id}s{attempt}.wav"
                             soften_xtts_tail(trimmed, softened)
                             softened.replace(trimmed)
                             duration = wav_duration(trimmed)
 
+                            before_pause_compaction = duration
                             # Only compress abnormal internal pauses when the take
                             # is actually too long. Never shorten pauses in a take
                             # that already finishes before the source speech window.
@@ -400,6 +405,8 @@ class DubberPipeline:
                                 shutil.copy2(trimmed, best_audio)
                                 best_error = error
                                 best_duration = duration
+                                best_raw_duration = raw_duration
+                                best_pause_compacted = max(0.0, before_pause_compaction - duration)
                                 best_speed = native_speed
                                 best_take = take
                                 best_cache_key = cache_key
@@ -463,6 +470,7 @@ class DubberPipeline:
                         duration = best_duration
                         seg.czech_text = best_text
                         post_factor = 1.0
+                        pause_added = 0.0
 
                         # For short takes preserve spoken samples and expand
                         # only low-energy gaps according to the original speaker's
@@ -479,6 +487,7 @@ class DubberPipeline:
                             )
                             if rhythm["after"] > duration + 0.03:
                                 shutil.copy2(rhythmic, best_audio)
+                                pause_added = max(0.0, rhythm["after"] - duration)
                                 duration = rhythm["after"]
 
                         if duration > available * 1.03:
@@ -512,6 +521,38 @@ class DubberPipeline:
                         seg.cache_key = cache_key
                         seg.cache_hit = bool(take.cache_hit)
                         seg.generation_seconds = float(take.generation_seconds)
+
+                        # Diagnostic measurements are read-only. Failure to
+                        # analyze a take must not invalidate an otherwise good dub.
+                        onset: float | None = None
+                        try:
+                            onset = detect_speech_onset(final_audio)
+                        except Exception as exc:
+                            self.log(f"  DIAG: nástup řeči nelze změřit: {exc}")
+                        onset_display = f"+{onset:.2f} s" if onset is not None else "nezjištěn"
+                        self.log(
+                            f"  DIAG {i + 1}/{total} [{seg.id}]: "
+                            f"SRT={seg.window:.2f} s (limit={available:.2f} s) | "
+                            f"XTTS raw={best_raw_duration:.2f} s | "
+                            f"vybraný take={best_duration:.2f} s | "
+                            f"pauzy odebráno={best_pause_compacted:.2f} s, "
+                            f"přidáno={pause_added:.2f} s | "
+                            f"atempo={post_factor:.3f}× | "
+                            f"výsledek={seg.audio_duration:.2f} s | "
+                            f"nástup řeči={onset_display}"
+                        )
+                        if onset is not None and onset > 0.25:
+                            self.log(
+                                f"  DIAG VAROVÁNÍ [{seg.id}]: "
+                                f"hlas začíná {onset:.2f} s po začátku SRT okna."
+                            )
+                        if post_factor > self.max_tempo_factor:
+                            self.log(
+                                f"  DIAG VAROVÁNÍ [{seg.id}]: "
+                                f"vysoké finální atempo {post_factor:.3f}×."
+                            )
+                        if onset is None:
+                            self.log(f"  DIAG VAROVÁNÍ [{seg.id}]: nástup řeči nebyl detekován.")
 
                         self.log(
                             f"  Hotovo: engine=xtts | model={seg.tts_model_used} | "
