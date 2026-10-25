@@ -123,7 +123,7 @@ class XttsVoiceProfile:
         return {
             "name": self.name,
             "reference_sha256": self.reference_hash(),
-            "builtin_speaker": self.builtin_speaker,
+            **({"builtin_speaker": self.builtin_speaker} if self.builtin_speaker else {}),
             "speed": round(float(self.speed), 4),
             "temperature": round(float(self.temperature), 4),
             "length_penalty": round(float(self.length_penalty), 4),
