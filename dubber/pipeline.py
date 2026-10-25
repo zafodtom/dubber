@@ -56,6 +56,7 @@ class DubberPipeline:
         xtts_compact_pauses: bool = True,
         match_srt_duration: bool = True,
         adapt_czech_timing: bool = False,
+        ai_directing: bool = False,
         loudness_match: bool = True,
         loudness_offset_lu: float = 0.0,
         max_tempo_factor: float = 1.50,
@@ -75,6 +76,7 @@ class DubberPipeline:
         self.xtts_compact_pauses = bool(xtts_compact_pauses)
         self.match_srt_duration = bool(match_srt_duration)
         self.adapt_czech_timing = bool(adapt_czech_timing)
+        self.ai_directing = bool(ai_directing)
         self.loudness_match = bool(loudness_match)
         self.loudness_offset_lu = max(-12.0, min(12.0, float(loudness_offset_lu)))
         self.max_tempo_factor = max(1.05, min(4.0, float(max_tempo_factor)))
@@ -166,7 +168,7 @@ class DubberPipeline:
             voice_instruction = "Local XTTS-v2 voice profile; Czech translation prepared by OpenAI."
             self.progress(25)
 
-        if self.ai is not None:
+        if self.ai is not None and self.ai_directing:
             self.log("AI režie: analyzuji kontinuitu a způsob přednesu po překladu…")
             try:
                 self.ai.direct_segments(segments, transcript_en, transcript_cz, log=self.log)
@@ -306,6 +308,7 @@ class DubberPipeline:
             "xtts_compact_pauses": self.xtts_compact_pauses,
             "match_srt_duration": self.match_srt_duration,
             "adapt_czech_timing": self.adapt_czech_timing,
+            "ai_directing": self.ai_directing,
             "loudness_match": self.loudness_match,
             "loudness_offset_lu": self.loudness_offset_lu,
             "max_tempo_factor": self.max_tempo_factor,
