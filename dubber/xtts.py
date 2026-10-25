@@ -116,8 +116,10 @@ class XttsVoiceProfile:
     top_k: int = 40
 
     def reference_hash(self) -> str:
+        if not self.reference_wav or self.builtin_speaker:
+            return ""
         p = Path(self.reference_wav)
-        return sha256_file(p) if p.exists() else ""
+        return sha256_file(p) if p.is_file() else ""
 
     def cache_identity(self) -> dict:
         return {
@@ -140,12 +142,12 @@ class XttsProfileStore:
 
     def load(self) -> dict[str, XttsVoiceProfile]:
         if not self.path.exists():
-            return builtin_voice_profiles()
+            return {}
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except Exception:
-            return builtin_voice_profiles()
-        result: dict[str, XttsVoiceProfile] = builtin_voice_profiles()
+            return {}
+        result: dict[str, XttsVoiceProfile] = {}
         migrated = False
         for item in raw.get("profiles", []):
             try:
@@ -167,6 +169,10 @@ class XttsProfileStore:
         if migrated:
             self.save(result)
         return result
+
+    def available(self) -> dict[str, XttsVoiceProfile]:
+        """All selectable voices, without changing load() persistence semantics."""
+        return {**builtin_voice_profiles(), **self.load()}
 
     def save(self, profiles: dict[str, XttsVoiceProfile]) -> None:
         payload = {"profiles": [asdict(p) for p in profiles.values() if not p.builtin_speaker]}
