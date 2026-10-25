@@ -208,3 +208,19 @@ PyInstaller přibalí `imageio-ffmpeg`, keyring backendy a malý `xtts_worker.py
 ## Vývoj
 
 Vývoj probíhá ve feature větvi. `main` se nemerguje automaticky.
+
+
+### AI režie dabingu (volitelná)
+
+Na hlavní záložce lze zapnout „AI režie dabingu po překladu“. Po vytvoření českého
+textu odešle Dubber dávky replik OpenAI k textové analýze přednesu a kontinuity.
+Režijní údaje (`emotion`, `pace`, `emphasis`, `pause_after_ms` a poznámka)
+se uloží do pole `delivery` jednotlivých segmentů projektu. Výchozí text
+replik se v této fázi nemění. XTTS-v2 neumí přímo přijímat režijní instrukce;
+aktuálně se uplatní jen omezená úprava tempa (pomalé −4 %, svižné +4 %).
+Počítejte s dodatečnými textovými požadavky API. Pokud je funkce vypnutá
+nebo chybí API klíč, aplikace běží bez této fáze.
+
+U neobvykle dlouhých krátkých XTTS reakcí se Dubber po standardním pokusu
+může pokusit o odlišné generování s alternativním seedem. První standardní
+seed a jeho cache zůstávají kompatibilní se staršími projekty.
