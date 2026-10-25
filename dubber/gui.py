@@ -918,6 +918,9 @@ class MainWindow(QMainWindow):
         if not ok or not name.strip():
             return
         name = name.strip()
+        if name in self.profile_store.load():
+            QMessageBox.warning(self, APP_NAME, "Tento název hlasu již existuje. Zvolte jiný.")
+            return
 
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "voice"
         voice_dir = Path(self.xtts_home.text() or default_xtts_home()) / "voices"
@@ -960,6 +963,9 @@ class MainWindow(QMainWindow):
         profile = profiles.get(name)
         if profile is None:
             QMessageBox.information(self, APP_NAME, "Nejdřív vyberte XTTS hlasový profil.")
+            return
+        if profile.builtin_speaker:
+            QMessageBox.information(self, APP_NAME, "Vestavěný Coqui hlas má pevný profil. Pro srovnávací test použijte výchozí nastavení.")
             return
 
         speed, ok = QInputDialog.getDouble(
@@ -1010,6 +1016,9 @@ class MainWindow(QMainWindow):
     def _remove_xtts_profile(self) -> None:
         name = self.xtts_profile.currentText()
         if not name:
+            return
+        if self.profile_store.load()[name].builtin_speaker:
+            QMessageBox.information(self, APP_NAME, "Vestavěný hlas Coqui nelze odebrat.")
             return
         if QMessageBox.question(
             self,
