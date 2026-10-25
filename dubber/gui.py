@@ -142,6 +142,7 @@ class Worker(QObject):
                 xtts_compact_pauses=p["xtts_compact_pauses"],
                 match_srt_duration=p["match_srt_duration"],
                 adapt_czech_timing=p["adapt_czech_timing"],
+                ai_directing=p.get("ai_directing", True),
                 loudness_match=p["loudness_match"],
                 loudness_offset_lu=p["loudness_offset_lu"],
                 max_tempo_factor=p["max_tempo_factor"],
@@ -325,6 +326,16 @@ class MainWindow(QMainWindow):
             "Dabingově přizpůsobit CZ text délce přes OpenAI (jen výrazně krátké/dlouhé repliky)"
         )
         self.adapt_czech_timing.setChecked(False)
+        self.ai_directing = QCheckBox(
+            "AI režie dabingu po překladu (emoce, tempo, důrazy a kontinuita)"
+        )
+        self.ai_directing.setChecked(True)
+        directing_info = QLabel(
+            "Volitelný druhý průchod OpenAI: ukládá režijní poznámky ke každé replice. "
+            "XTTS používá pouze jemné úpravy tempa; emoce jsou zatím metadata. "
+            "Vyžaduje API klíč a další textové požadavky."
+        )
+        directing_info.setWordWrap(True)
         adapt_info = QLabel(
             "Volitelné: původní CZ SRT zůstává významovým podkladem. Pokud skutečný XTTS take výrazně "
             "nesedí do času, OpenAI jednou upraví pouze formulaci dané repliky a XTTS ji znovu vygeneruje."
@@ -343,6 +354,8 @@ class MainWindow(QMainWindow):
 
         form.addRow("Model pro překlad/adaptaci", self.text_model)
         form.addRow("Synchronizace SRT", self.match_srt_duration)
+        form.addRow("AI režie", self.ai_directing)
+        form.addRow("", directing_info)
         form.addRow("CZ text a timing", self.adapt_czech_timing)
         form.addRow("", adapt_info)
         form.addRow("Varování nad finálním zrychlením", self.max_tempo_factor)
@@ -575,6 +588,7 @@ class MainWindow(QMainWindow):
         self.text_model.setCurrentText(data.get("text_model", "gpt-5.6-luna"))
         self.match_srt_duration.setChecked(bool(data.get("match_srt_duration", True)))
         self.adapt_czech_timing.setChecked(bool(data.get("adapt_czech_timing", False)))
+        self.ai_directing.setChecked(bool(data.get("ai_directing", True)))
         self.max_tempo_factor.setValue(float(data.get("max_tempo_factor", 1.50)))
         self.cache_enabled.setChecked(bool(data.get("cache_enabled", True)))
 
@@ -609,6 +623,7 @@ class MainWindow(QMainWindow):
             "text_model": self.text_model.currentText().strip(),
             "match_srt_duration": self.match_srt_duration.isChecked(),
             "adapt_czech_timing": self.adapt_czech_timing.isChecked(),
+            "ai_directing": self.ai_directing.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "xtts_home": self.xtts_home.text(),
@@ -649,6 +664,7 @@ class MainWindow(QMainWindow):
             "text_model": self.text_model.currentText().strip(),
             "match_srt_duration": self.match_srt_duration.isChecked(),
             "adapt_czech_timing": self.adapt_czech_timing.isChecked(),
+            "ai_directing": self.ai_directing.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "xtts_home": self.xtts_home.text() or str(default_xtts_home()),
