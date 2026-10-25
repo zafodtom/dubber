@@ -610,31 +610,33 @@ class MainWindow(QMainWindow):
         }
 
     def _validate(self, mode: str) -> bool:
-        p = self._params()
+        return self._validate_params(self._params(), mode, show_message=True)
+
+    def _validate_params(self, p: dict, mode: str, *, show_message: bool = True) -> bool:
         required: list[tuple[str, str]] = []
 
         if mode in {"prepare", "full"}:
-            if not p["cz_srt"] and not p["en_srt"]:
+            if not p.get("cz_srt") and not p.get("en_srt"):
                 required.append(("CZ nebo EN SRT", ""))
-            if not p["cz_srt"] and p["en_srt"] and not p["api_key"]:
-                required.append(("OpenAI API key pro EN→CZ překlad", p["api_key"]))
+            if not p.get("cz_srt") and p.get("en_srt") and not p.get("api_key"):
+                required.append(("OpenAI API key pro EN→CZ překlad", str(p.get("api_key") or "")))
 
-        if p["adapt_czech_timing"] and not p["api_key"]:
-            required.append(("OpenAI API key pro dabingovou adaptaci CZ textu", p["api_key"]))
+        if p.get("adapt_czech_timing") and not p.get("api_key"):
+            required.append(("OpenAI API key pro dabingovou adaptaci CZ textu", str(p.get("api_key") or "")))
 
         if mode in {"full", "render", "regenerate"}:
             required += [
-                ("Video", p["video"]),
-                ("Výstupní složka", p["output_dir"]),
-                ("XTTS hlasový profil", p["xtts_profile"]),
+                ("Video", str(p.get("video") or "")),
+                ("Výstupní složka", str(p.get("output_dir") or "")),
+                ("XTTS hlasový profil", str(p.get("xtts_profile") or "")),
             ]
 
         missing = [name for name, value in required if not value]
         bad_files: list[str] = []
         for name, value in [
-            ("Video", p["video"]),
-            ("Anglické SRT", p["en_srt"]),
-            ("České SRT", p["cz_srt"]),
+            ("Video", str(p.get("video") or "")),
+            ("Anglické SRT", str(p.get("en_srt") or "")),
+            ("České SRT", str(p.get("cz_srt") or "")),
         ]:
             if value and not Path(value).exists():
                 bad_files.append(name)
@@ -643,9 +645,152 @@ class MainWindow(QMainWindow):
             msg = "Chybí: " + ", ".join(dict.fromkeys(missing)) if missing else ""
             if bad_files:
                 msg += ("\n" if msg else "") + "Soubor nebyl nalezen: " + ", ".join(bad_files)
-            QMessageBox.warning(self, APP_NAME, msg)
+            if show_message:
+                QMessageBox.warning(self, APP_NAME, msg)
+            else:
+                self._log("Fronta: " + msg.replace("\n", " | "))
             return False
         return True
+
+    def _queue_refresh_table(self) -> None:
+        self.queue_table.setRowCount(len(self.queue_jobs))
+        for row, job in enumerate(self.queue_jobs):
+            p = job["params"]
+            values = [
+                str(job.get("status") or "Čeká"),
+                Path(str(p.get("video") or "")).name,
+                Path(str(p.get("cz_srt") or "")).name if p.get("cz_srt") else "",
+                Path(str(p.get("en_srt") or "")).name if p.get("en_srt") else "",
+                str(p.get("xtts_profile") or ""),
+                str(p.get("output_dir") or ""),
+            ]
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                self.queue_table.setItem(row, col, item)
+
+        running = self.queue_active
+        has_jobs = bool(self.queue_jobs)
+        self.queue_start_btn.setEnabled(has_jobs and not running and not (self.thread and self.thread.isRunning()))
+        self.queue_stop_btn.setEnabled(running)
+        self.queue_add_btn.setEnabled(not running and not (self.thread and self.thread.isRunning()))
+        self.queue_remove_btn.setEnabled(not running and has_jobs)
+        self.queue_clear_btn.setEnabled(not running and has_jobs)
+
+    def _queue_add_current(self) -> None:
+        if self.thread and self.thread.isRunning():
+            return
+        params = dict(self._params())
+        if not self._validate_params(params, "full", show_message=True):
+            return
+
+        # API key is session state, not persisted job data. The current key is
+        # injected again when the job starts.
+        params["api_key"] = ""
+        params["mixed_output"] = True
+        params["cz_only"] = False
+        self.queue_jobs.append({
+            "params": params,
+            "status": "Čeká",
+            "result": None,
+        })
+        self._queue_refresh_table()
+        self.tabs.setCurrentWidget(self.queue_tab)
+        self._log(f"Fronta: přidáno {Path(params['video']).name}.")
+
+    def _queue_remove_selected(self) -> None:
+        if self.queue_active:
+            return
+        rows = sorted({index.row() for index in self.queue_table.selectedIndexes()}, reverse=True)
+        for row in rows:
+            if 0 <= row < len(self.queue_jobs):
+                del self.queue_jobs[row]
+        self._queue_refresh_table()
+
+    def _queue_clear(self) -> None:
+        if self.queue_active:
+            return
+        self.queue_jobs.clear()
+        self._queue_refresh_table()
+
+    def _queue_start(self) -> None:
+        if self.thread and self.thread.isRunning():
+            return
+        if not self.queue_jobs:
+            QMessageBox.information(self, APP_NAME, "Fronta je prázdná.")
+            return
+
+        current_key = self.api_key.text().strip()
+        for job in self.queue_jobs:
+            job["status"] = "Čeká"
+            job["result"] = None
+            p = dict(job["params"])
+            p["api_key"] = current_key
+            if not self._validate_params(p, "full", show_message=True):
+                return
+
+        self.queue_active = True
+        self.queue_stop_requested = False
+        self.queue_current_index = None
+        self._queue_refresh_table()
+        self.tabs.setCurrentWidget(self.queue_tab)
+        self._log(f"Fronta: spouštím {len(self.queue_jobs)} úloh.")
+        self._queue_run_next()
+
+    def _queue_run_next(self) -> None:
+        if not self.queue_active or self.queue_stop_requested:
+            self.queue_active = False
+            self.queue_current_index = None
+            self._queue_refresh_table()
+            return
+
+        next_index = next(
+            (i for i, job in enumerate(self.queue_jobs) if job.get("status") == "Čeká"),
+            None,
+        )
+        if next_index is None:
+            self.queue_active = False
+            self.queue_current_index = None
+            self._queue_refresh_table()
+            done_count = sum(1 for j in self.queue_jobs if j.get("status") == "Hotovo")
+            error_count = sum(1 for j in self.queue_jobs if j.get("status") == "Chyba")
+            self._log(f"Fronta dokončena: hotovo {done_count}, chyby {error_count}.")
+            QMessageBox.information(
+                self,
+                APP_NAME,
+                f"Fronta dokončena.\n\nHotovo: {done_count}\nChyby: {error_count}",
+            )
+            return
+
+        job = self.queue_jobs[next_index]
+        params = dict(job["params"])
+        params["api_key"] = self.api_key.text().strip()
+        if not self._validate_params(params, "full", show_message=False):
+            job["status"] = "Chyba"
+            self._queue_refresh_table()
+            QTimer.singleShot(0, self._queue_run_next)
+            return
+
+        job["status"] = "Běží"
+        self.queue_current_index = next_index
+        self._queue_refresh_table()
+        self._log(
+            f"Fronta {next_index + 1}/{len(self.queue_jobs)}: "
+            f"{Path(params['video']).name}"
+        )
+        self._start_worker("full", params, queue_index=next_index)
+
+    def _queue_stop(self) -> None:
+        if not self.queue_active:
+            return
+        self.queue_stop_requested = True
+        self._log("Fronta: požadavek na zastavení po přerušení aktuální úlohy.")
+        if self.worker is not None:
+            self.worker.cancel()
+        else:
+            self.queue_active = False
+            self.queue_current_index = None
+            self._queue_refresh_table()
 
     def _refresh_profiles(self) -> None:
         current = self.xtts_profile.currentText() if hasattr(self, "xtts_profile") else ""
