@@ -9,9 +9,23 @@ if errorlevel 1 (
 )
 
 if not exist ".venv-moss\Scripts\python.exe" (
-    py -3.12 -m venv ".venv-moss"
+    rem Prefer the existing 64-bit Python 3.13; use 3.12 only as fallback.
+    py -3.13 -c "import sys; assert sys.maxsize > 2**32" >nul 2>nul
+    if not errorlevel 1 (
+        echo Pouzivam Python 3.13 x64...
+        py -3.13 -m venv ".venv-moss"
+    ) else (
+        py -3.12 -c "import sys; assert sys.maxsize > 2**32" >nul 2>nul
+        if errorlevel 1 (
+            echo CHYBA: Nenalezen Python 3.13 nebo 3.12 x64.
+            py --list
+            exit /b 1
+        )
+        echo Pouzivam Python 3.12 x64...
+        py -3.12 -m venv ".venv-moss"
+    )
     if errorlevel 1 (
-        echo CHYBA: Pro MOSS experiment je potreba Python 3.12 x64.
+        echo CHYBA: Vytvoreni MOSS Python prostredi selhalo.
         exit /b 1
     )
 )
