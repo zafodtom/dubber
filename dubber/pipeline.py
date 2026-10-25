@@ -413,8 +413,9 @@ class DubberPipeline:
                     best_speed = native_speed
                     best_error = float("inf")
                     best_text = seg.czech_text
+                    best_seed_variant = seg.seed_variant
                     adaptations_done = 0
-                    seed_variant = 0
+                    seed_variant = seg.seed_variant
 
                     try:
                         for attempt in range(4):
@@ -484,6 +485,7 @@ class DubberPipeline:
                                 best_take = take
                                 best_cache_key = cache_key
                                 best_text = seg.czech_text
+                                best_seed_variant = seed_variant
 
                             # Text adaptation is most useful when the subtitle
                             # wording is much too SHORT. Overlong speech is safer to
@@ -521,8 +523,8 @@ class DubberPipeline:
 
                             # Regenerate a suspect tail once with a different,
                             # deterministically cached seed, even if timing fits.
-                            if tail_burst and seed_variant == 0 and attempt < 3:
-                                seed_variant = 1
+                            if tail_burst and seed_variant == seg.seed_variant and attempt < 3:
+                                seed_variant += 1
                                 self.log("  Opakuji XTTS s alternativním seedem kvůli konci repliky.")
                                 continue
 
@@ -530,8 +532,8 @@ class DubberPipeline:
                                 # Extremely overlong takes, especially brief
                                 # interjections, are often XTTS sampling failures.
                                 # Compare one alternate seed without changing pace.
-                                if ratio > 1.30 and seed_variant == 0 and attempt < 3:
-                                    seed_variant = 1
+                                if ratio > 1.30 and seed_variant == seg.seed_variant and attempt < 3:
+                                    seed_variant += 1
                                     self.log(
                                         "  Přirozený XTTS: nepřiměřeně dlouhý take; "
                                         "zkouším ještě jiný seed bez změny rychlosti."
@@ -553,8 +555,8 @@ class DubberPipeline:
                                 # A new seed can avoid a pathological long
                                 # vocalization or trailing noise in short turns.
                                 if (len(seg.czech_text) <= 25 and ratio > 1.25
-                                        and seed_variant == 0 and attempt < 3):
-                                    seed_variant = 1
+                                        and seed_variant == seg.seed_variant and attempt < 3):
+                                    seed_variant += 1
                                     self.log(
                                         "  XTTS krátká replika: zkouším alternativní seed "
                                         "kvůli neobvykle dlouhému výstupu."
@@ -654,6 +656,7 @@ class DubberPipeline:
                         seg.speed = best_speed * slow_factor * post_factor
                         seg.tts_model_used = take.model_id or speech.model_id
                         seg.cache_key = cache_key
+                        seg.seed_variant = best_seed_variant
                         seg.cache_hit = bool(take.cache_hit)
                         seg.generation_seconds = float(take.generation_seconds)
 
