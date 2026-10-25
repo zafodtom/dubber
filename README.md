@@ -212,6 +212,7 @@ Vývoj probíhá ve feature větvi. `main` se nemerguje automaticky.
 
 ### AI režie dabingu (volitelná)
 
+Experimentální AI režii doporučujeme při porovnávání hlasových výstupů ponechat vypnutou.
 Na hlavní záložce lze zapnout „AI režie dabingu po překladu“. Po vytvoření českého
 textu odešle Dubber dávky replik OpenAI k textové analýze přednesu a kontinuity.
 Režijní údaje (`emotion`, `pace`, `emphasis`, `pause_after_ms` a poznámka)
