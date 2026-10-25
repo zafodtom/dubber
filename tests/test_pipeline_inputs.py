@@ -191,7 +191,7 @@ def test_delivery_pace_factor_is_bounded_and_ignores_invalid_notes() -> None:
 def test_prepare_runs_optional_directing_pass(tmp_path: Path, monkeypatch) -> None:
     en = tmp_path / "speech.srt"
     en.write_text(
-        "1\\n00:00:01,000 --> 00:00:03,000\\nHello.\\n",
+        "1\n00:00:01,000 --> 00:00:03,000\nHello.\n",
         encoding="utf-8",
     )
     pipe = DubberPipeline(
