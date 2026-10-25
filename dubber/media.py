@@ -306,6 +306,28 @@ def _adaptive_threshold_db(levels: list[float]) -> float:
     return max(-50.0, min(-24.0, threshold))
 
 
+def detect_speech_onset(
+    wav_path: str | Path,
+    *,
+    frame_ms: float = 10.0,
+    min_speech_ms: float = 40.0,
+) -> float | None:
+    """Diagnostic only: first sustained speech-energy onset relative to WAV start.
+
+    Uses the same adaptive speech-energy threshold as the existing pause
+    analysis. The result is approximate and never changes the audio.
+    """
+    rate, samples, frame, levels = _frame_levels_db(wav_path, frame_ms=frame_ms)
+    if not samples or not levels:
+        return None
+    threshold = max(-48.0, _adaptive_threshold_db(levels) - 3.0)
+    consecutive = max(1, int(math.ceil(min_speech_ms / (frame * 1000.0 / rate))))
+    for start in range(len(levels) - consecutive + 1):
+        if all(level > threshold for level in levels[start:start + consecutive]):
+            return start * frame / rate
+    return None
+
+
 def detect_pause_regions(
     wav_path: str | Path,
     *,
