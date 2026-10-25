@@ -368,7 +368,9 @@ class DubberPipeline:
     ) -> dict[str, str]:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        stem = self._output_stem(out_dir, video, self.xtts_default_profile, segment_limit)
+        output_profile = (f"MOSS_{self.xtts_default_profile}"
+                          if self.tts_provider == "moss" else self.xtts_default_profile)
+        stem = self._output_stem(out_dir, video, output_profile, segment_limit)
         self.log(f"Výstupní varianta: {stem}")
         work = Path(tempfile.gettempdir()) / f"dubber_{uuid.uuid4().hex[:8]}"
         audio_dir = work / "a"
