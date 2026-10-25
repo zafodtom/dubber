@@ -12,6 +12,23 @@ def emit(payload):
     print(json.dumps(payload, ensure_ascii=False), flush=True)
 
 
+
+def encode_reference_with_soundfile(processor, wav_path, torch_module, sf_module):
+    """Use MOSS tensor input instead of its torchaudio.load/TorchCodec path.
+
+    The processor itself handles resampling from the WAV sampling rate.
+    """
+    samples, sample_rate = sf_module.read(
+        str(wav_path), dtype="float32", always_2d=True)
+    if samples.shape[0] == 0:
+        raise ValueError(f"Referenční WAV je prázdný: {wav_path}")
+    # SoundFile is [frames, channels]; MOSS expects [channels, frames].
+    waveform = torch_module.from_numpy(samples.T.copy())
+    with torch_module.inference_mode():
+        return processor.encode_audios_from_wav(
+            [waveform], sampling_rate=int(sample_rate))[0]
+
+
 def run():
     import torch
     import soundfile as sf
@@ -27,6 +44,7 @@ def run():
     ).to("cpu")
     model.eval()
     emit({"type": "ready", "device": "cpu"})
+    reference_cache = {}
     for line in sys.stdin:
         request = {}
         try:
@@ -41,7 +59,16 @@ def run():
             params = {"text": text, "language": "Czech"}
             reference = request.get("reference")
             if reference:
-                params["reference"] = [str(Path(reference).resolve())]
+                wav_path = Path(reference).resolve()
+                stat = wav_path.stat()
+                key = (str(wav_path), stat.st_size, stat.st_mtime_ns)
+                if key not in reference_cache:
+                    # Encode once per WAV/profile during this worker session.
+                    # Passing audio codes avoids torchaudio.load -> TorchCodec.
+                    reference_cache.clear()
+                    reference_cache[key] = encode_reference_with_soundfile(
+                        processor, wav_path, torch, sf)
+                params["reference"] = [reference_cache[key]]
             started = time.perf_counter()
             torch.manual_seed(int(request.get("seed", 42)))
             batch = processor(
