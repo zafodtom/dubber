@@ -136,6 +136,85 @@ Segments to rewrite:
                 s.delivery = str(item.get("delivery") or "").strip()
         return segments
 
+    def direct_segments(
+        self,
+        segments: list[DubbingSegment],
+        transcript_en: str = "",
+        transcript_cz: str = "",
+        log=None,
+    ) -> None:
+        """Second text-only pass: conservative performance directions per turn.
+
+        XTTS does not understand natural-language acting instructions directly.
+        These notes are persisted in the project; only the bounded pace category
+        is interpreted by the local synthesizer.
+        """
+        log = log or (lambda _: None)
+        for start in range(0, len(segments), 12):
+            batch = segments[start:start + 12]
+            neighbours = segments[max(0, start - 2):min(len(segments), start + 14)]
+            context = [
+                {"id": seg.id, "english": seg.source_text, "czech": seg.czech_text}
+                for seg in neighbours
+            ]
+            prompt = f"""
+You are the continuity director for a Czech-language dubbing project.
+All Czech texts are FINAL: never rewrite them and never add spoken text.
+Annotate delivery only using the English source, Czech text and neighbouring turns.
+Do not infer emotion or speaker gender beyond what the dialogue actually supports.
+Be restrained: prefer neutral if uncertain. Do not censor adult dialogue.
+Return strict JSON with every input id exactly once:
+{{"segments":[{{"id":"000","emotion":"neutral","pace":"normal","emphasis":[],"pause_after_ms":0,"note":"..."}}]}}
+Allowed pace values: slow, normal, brisk. Allowed emotion values:
+neutral, warm, playful, assertive, questioning, hesitant, intimate, excited.
+pause_after_ms must be one of 0, 100, 200, 300.
+Emphasis must be max two exact words appearing in Czech text.
+Note must be concise Czech (up to 100 characters), no SSML/tags.
+Stay consistent between adjoining turns and never request an accent or voice change.
+
+English context: {transcript_en[:5000]}
+Czech context: {transcript_cz[:3500]}
+Nearby dialogue: {json.dumps(context, ensure_ascii=False)}
+Requested IDs: {[seg.id for seg in batch]}
+"""
+            try:
+                response = self.client.responses.create(model=self.text_model, input=prompt)
+                data = self._json(response.output_text)
+                by_id = {str(item.get("id")): item for item in data.get("segments", [])
+                               if isinstance(item, dict)}
+                for seg in batch:
+                    item = by_id.get(seg.id)
+                    if not item:
+                        continue
+                    pace = str(item.get("pace", "normal")).lower()
+                    emotion = str(item.get("emotion", "neutral")).lower()
+                    if pace not in {"slow", "normal", "brisk"}:
+                        pace = "normal"
+                    if emotion not in {
+                        "neutral", "warm", "playful", "assertive", "questioning",
+                        "hesitant", "intimate", "excited",
+                    }:
+                        emotion = "neutral"
+                    try:
+                        pause = int(item.get("pause_after_ms", 0))
+                    except (TypeError, ValueError):
+                        pause = 0
+                    emphasis = item.get("emphasis", [])
+                    if not isinstance(emphasis, list):
+                        emphasis = []
+                    seg.delivery = json.dumps({
+                        "emotion": emotion,
+                        "pace": pace,
+                        "pause_after_ms": pause if pause in (0, 100, 200, 300) else 0,
+                        "emphasis": [str(w) for w in emphasis[:2]
+                                     if str(w).lower() in seg.czech_text.lower()],
+                        "note": str(item.get("note", ""))[:100],
+                    }, ensure_ascii=False)
+                log(f"AI režie: zpracována dávka {start // 12 + 1}/{(len(segments) + 11) // 12}.")
+            except Exception as exc:
+                log(f"AI režie: dávka {start // 12 + 1} se nepovedla ({exc}); používám neutrální přednes.")
+
+
     def shorten_segment(self, segment: DubbingSegment, target_seconds: float) -> str:
         prompt = f"""
 Rewrite this Czech dubbing turn so it preserves the same meaning, tone, grammatical person and vocabulary,
