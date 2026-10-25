@@ -166,7 +166,29 @@ class DubberPipeline:
             voice_instruction = "Local XTTS-v2 voice profile; Czech translation prepared by OpenAI."
             self.progress(25)
 
+        if self.ai is not None:
+            self.log("AI režie: analyzuji kontinuitu a způsob přednesu po překladu…")
+            try:
+                self.ai.direct_segments(segments, transcript_en, transcript_cz, log=self.log)
+                voice_instruction = self.ai.analyze_voice(transcript_en, transcript_cz, segments)
+                self.log(f"AI režie: globální hlasový kontext uložen ({len(voice_instruction)} znaků).")
+            except Exception as exc:
+                self.log(f"AI režie: globální kontext není k dispozici ({exc}); pokračuji bez něj.")
+
         return segments, voice_instruction
+
+    @staticmethod
+    def _delivery_speed_factor(seg: DubbingSegment) -> float:
+        """Pace hints are bounded; emotion notes are project metadata only."""
+        try:
+            direction = json.loads(seg.delivery) if seg.delivery else {}
+        except (ValueError, TypeError):
+            return 1.0
+        if not isinstance(direction, dict):
+            return 1.0
+        return {"slow": 0.96, "normal": 1.0, "brisk": 1.04}.get(
+            str(direction.get("pace", "normal")).lower(), 1.0
+        )
 
     @staticmethod
     def _available_seconds(segments: list[DubbingSegment], index: int) -> float:
@@ -362,7 +384,13 @@ class DubberPipeline:
 
                     final_audio = audio_dir / f"{seg.id}.wav"
                     best_audio = audio_dir / f"{seg.id}best.wav"
-                    native_speed = self.xtts_speed
+                    native_speed = max(0.85, min(1.15,
+                        self.xtts_speed * self._delivery_speed_factor(seg)))
+                    if seg.delivery:
+                        self.log(
+                            f"  AI režie: {seg.delivery[:180]} | "
+                            f"XTTS speed={native_speed:.3f}×"
+                        )
                     take: TTSTake | None = None
                     cache_key = ""
                     best_take: TTSTake | None = None
@@ -460,7 +488,8 @@ class DubberPipeline:
                                         f"{len(previous_text)} -> {len(seg.czech_text)} znaků; "
                                         "regeneruji XTTS."
                                     )
-                                    native_speed = self.xtts_speed
+                                    native_speed = max(0.85, min(1.15,
+                                        self.xtts_speed * self._delivery_speed_factor(seg)))
                                     continue
 
                             # XTTS speed is not deterministic enough to act as a
