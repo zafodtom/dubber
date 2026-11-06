@@ -184,6 +184,21 @@ def _run_live(
     log(f"{label}: FFmpeg dokončen.")
 
 
+def source_video_duration(video: str | Path) -> float:
+    """Read the source container duration without decoding the source video."""
+    probe = subprocess.run(
+        [ffmpeg_exe(), "-hide_banner", "-i", str(video)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=30,
+    )
+    match = re.search(r"Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)",
+                      probe.stderr or "")
+    if not match:
+        raise MediaError("Nelze zjistit délku původního videa.")
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
 def wav_duration(path: str | Path) -> float:
     with wave.open(str(path), "rb") as w:
         return w.getnframes() / float(w.getframerate())
@@ -932,6 +947,15 @@ def mux_video_three_audio(
     output = Path(output)
     log = log or (lambda _: None)
 
+    source_length = source_video_duration(video)
+    dub_length = wav_duration(dub_wav)
+    if dub_length > source_length + 0.5:
+        raise MediaError(
+            f"Česká stopa přesahuje původní video o "
+            f"{dub_length - source_length:.2f} s. "
+            "Výstup se neprodlouží ani neusekne: zkontrolujte časování replik."
+        )
+    log(f"MUX: zdrojové video {source_length:.2f} s, dabing {dub_length:.2f} s")
     log(f"MUX: video = {video}")
     log(f"MUX: česká WAV = {dub_wav} ({dub_wav.stat().st_size / 1024 / 1024:.1f} MB)")
     log(f"MUX: mix WAV = {mixed_wav} ({mixed_wav.stat().st_size / 1024 / 1024:.1f} MB)")
@@ -944,6 +968,7 @@ def mux_video_three_audio(
         "-i", str(video),
         "-i", str(dub_wav),
         "-i", str(mixed_wav),
+        "-t", f"{source_length:.3f}",
         "-map", "0:v:0",
         "-map", "0:a:0",
         "-map", "1:a:0",
