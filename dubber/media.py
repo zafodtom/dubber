@@ -716,7 +716,7 @@ def build_mixed_track(
         (
             f"[0:a:0]volume={duck_linear:.8f}:enable='{expr}'[ducked];"
             f"[1:a:0]volume={dub_linear:.8f}[dubmix];"
-            "[ducked][dubmix]amix=inputs=2:duration=longest:normalize=0,"
+            "[ducked][dubmix]amix=inputs=2:duration=first:normalize=0,"
             "alimiter=limit=0.891251[mix]"
         ),
         "-map", "[mix]",
@@ -803,14 +803,14 @@ def plan_dub_timing(
             factors[i - 1] = revised_factor
             remaining = max(0.0, remaining - gained)
 
-        # Never truncate speech. Severe collisions cause a visible sync drift.
-        if remaining > 0:
-            positions[i] += remaining
-        if positions[i] - original[i] > max_shift + 0.001:
+        # Keep every onset close to its ORIGINAL subtitle, not to a shifted
+        # predecessor. Unsolvable collisions may overlap, but never cascade
+        # into minutes of audio drift or silently truncate speech.
+        if remaining > 0.001:
             warnings.append(
-                f"POZOR – Kolize {i}/{i+1}: výsledný posun další repliky "
-                f"{positions[i] - original[i]:.2f} s překročil běžný limit "
-                f"{max_shift:.2f} s (překryv {overlap:.2f} s)."
+                f"POZOR – Kolize {i}/{i+1}: nevyřešený překryv "
+                f"{remaining:.2f} s (původně {overlap:.2f} s). "
+                "Posun další repliky je omezen; upravte text nebo přegenerujte hlas."
             )
         else:
             warnings.append(
