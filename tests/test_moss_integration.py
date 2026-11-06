@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from dubber.moss import MossSession, moss_python
+from dubber.moss import MossSession, moss_python, moss_max_duration, moss_max_tokens
 from dubber.pipeline import DubberPipeline
 from dubber.tts_provider import TTSProviderError
 from dubber.xtts import XttsVoiceProfile
@@ -112,3 +112,10 @@ def test_reference_audio_uses_soundfile_tensor_path_without_torchcodec():
     assert result == "encoded-reference"
     assert calls["rate"] == 24000
     assert calls["wavs"] == [("tensor", "transposed-samples")]
+
+
+def test_moss_short_subtitle_limits_runaway_generation():
+    assert moss_max_tokens(3.54) < 512
+    assert moss_max_tokens(0.75) < 512
+    assert moss_max_duration(3.54) < 10
+    assert moss_max_duration(0.75) >= 3
