@@ -40,7 +40,7 @@ from .subtitles import (
 from .tts_cache import TTSCache
 from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
 from .xtts import XttsProfileStore, XttsSession, default_xtts_home
-from .moss import MossSession
+from .moss import MossSession, moss_max_duration
 
 LogFn = Callable[[str], None]
 ProgressFn = Callable[[int], None]
@@ -410,36 +410,65 @@ class DubberPipeline:
                         try:
                             final_audio = audio_dir / f"{seg.id}.wav"
                             profile_name = seg.voice_profile or self.xtts_default_profile
-                            payload = {
-                                "schema": 4, "provider": "moss",
-                                "model": speech.model_id, "text": seg.czech_text,
-                                "profile": speech.profile_identity(profile_name),
-                                "language": "cs", "seed_variant": seg.seed_variant,
-                            }
-                            cache_key = self.cache.key(payload)
-                            restored = (
-                                self.cache.restore(payload, final_audio)
-                                if self.cache_enabled and seg.id not in self.force_segment_ids
-                                else None
-                            )
-                            if restored is None:
-                                take = speech.synthesize(
-                                    seg.czech_text, final_audio,
-                                    target_seconds=available,
-                                    segment_id=seg.id, voice_profile=profile_name,
-                                    seed_variant=seg.seed_variant,
+                            limit = moss_max_duration(available)
+                            take = None
+                            cache_key = ""
+                            # A previous run may have cached a runaway 40.96 s
+                            # take. Always validate restored WAVs as well.
+                            for attempt in range(3):
+                                self._check_cancel()
+                                seed_variant = seg.seed_variant + attempt
+                                payload = {
+                                    "schema": 5, "provider": "moss",
+                                    "model": speech.model_id, "text": seg.czech_text,
+                                    "profile": speech.profile_identity(profile_name),
+                                    "language": "cs", "seed_variant": seed_variant,
+                                }
+                                cache_key = self.cache.key(payload)
+                                restored = (
+                                    self.cache.restore(payload, final_audio)
+                                    if self.cache_enabled and seg.id not in self.force_segment_ids
+                                    else None
                                 )
-                                if self.cache_enabled:
+                                if restored is None:
+                                    take = speech.synthesize(
+                                        seg.czech_text, final_audio,
+                                        target_seconds=available,
+                                        segment_id=seg.id, voice_profile=profile_name,
+                                        seed_variant=seed_variant,
+                                    )
+                                else:
+                                    take = TTSTake(
+                                        provider_id="moss", model_id=speech.model_id,
+                                        device="cpu", cache_hit=True,
+                                    )
+                                duration = wav_duration(final_audio)
+                                if duration > limit:
+                                    self.log(
+                                        f"MOSS [{seg.id}] pokus {attempt+1}/3: "
+                                        f"vadná délka {duration:.2f} s "
+                                        f"(okno {available:.2f} s, limit {limit:.2f} s); "
+                                        "zkouším jiný seed."
+                                    )
+                                    final_audio.unlink(missing_ok=True)
+                                    take = None
+                                    continue
+                                if self.cache_enabled and restored is None:
                                     self.cache.store(payload, final_audio, {
                                         "provider_id": "moss",
                                         "model_id": take.model_id,
                                         "device": "cpu",
                                         "generation_seconds": take.generation_seconds,
                                     })
-                            else:
-                                take = TTSTake(provider_id="moss",
-                                               model_id=speech.model_id, device="cpu",
-                                               cache_hit=True)
+                                break
+                            if take is None:
+                                raise TTSProviderError(
+                                    f"Replika {seg.id}: MOSS ani po 3 pokusech "
+                                    f"nevytvořil přiměřeně dlouhý hlas "
+                                    f"(časové okno {available:.2f} s). "
+                                    "Žádný výstup nebyl uříznut.",
+                                    kind="runtime",
+                                )
                             seg.audio_path = str(final_audio)
                             seg.audio_duration = wav_duration(final_audio)
                             seg.speed = 1.0
