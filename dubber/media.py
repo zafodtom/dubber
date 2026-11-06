@@ -191,7 +191,7 @@ def source_video_duration(video: str | Path) -> float:
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=30,
     )
-    match = re.search(r"Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)",
+    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)",
                       probe.stderr or "")
     if not match:
         raise MediaError("Nelze zjistit délku původního videa.")
