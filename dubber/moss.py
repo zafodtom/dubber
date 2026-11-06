@@ -14,6 +14,16 @@ from .xtts import XttsSession, XttsVoiceProfile
 MODEL = "OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5"
 
 
+def moss_max_duration(target_seconds: float) -> float:
+    """Generous safety limit for a natural MOSS take (not a trimming target)."""
+    return max(3.5, float(target_seconds) * 1.8 + 1.0)
+
+
+def moss_max_tokens(target_seconds: float) -> int:
+    """MOSS emits approximately 12.5 audio tokens/second; avoid 512-token runaways."""
+    return max(64, min(2048, int(moss_max_duration(target_seconds) * 12.5) + 12))
+
+
 def moss_python() -> Path:
     return Path(__file__).resolve().parent.parent / ".venv-moss" / "Scripts" / "python.exe"
 
@@ -75,7 +85,7 @@ class MossSession(XttsSession):
         payload = {"op": "synthesize", "request_id": req, "text": text,
                    "output": str(Path(output_wav).resolve()),
                    "reference": reference, "seed": 42 + int(seed_variant),
-                   "max_new_tokens": max(512, min(2048, int(target_seconds * 25) + 256))}
+                   "max_new_tokens": moss_max_tokens(target_seconds)}
         self.proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
         self.proc.stdin.flush()
         result = self._wait_message(
