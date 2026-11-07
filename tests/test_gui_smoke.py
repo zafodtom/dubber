@@ -28,7 +28,10 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
     assert isinstance(window.tabs.widget(0), QScrollArea)
     assert window.table.rowCount() == 1
     assert window.table.item(0, 4).text() == "Ahoj."
-    assert not hasattr(window, "tts_provider")
+    assert window.tts_provider.currentData() == "xtts"
+    window.tts_provider.setCurrentIndex(window.tts_provider.findData("moss"))
+    assert window._params()["tts_provider"] == "moss"
+    window.tts_provider.setCurrentIndex(window.tts_provider.findData("xtts"))
     assert not hasattr(window, "tts_model")
     assert window.cache_enabled.isChecked()
     assert abs(window.xtts_speed.value() - 1.08) < 0.001

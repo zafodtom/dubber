@@ -234,7 +234,7 @@ Current Czech: {segment.czech_text}
         actual_seconds: float,
         target_seconds: float,
     ) -> str:
-        """Adapt an existing Czech dubbing line to the measured XTTS duration."""
+        """Adapt Czech dubbing to the measured local synthesized duration."""
         current = (segment.czech_text or segment.draft_czech).strip()
         original = (segment.draft_czech or current).strip()
         if not current:
@@ -252,7 +252,7 @@ The original Czech subtitle below is the authoritative MEANING source. Preserve 
 relationship, grammatical person, tone and explicit terminology. Do not censor, intensify, invent events,
 add new facts, or change who does what to whom.
 
-The current XTTS rendering lasts {actual_seconds:.2f} seconds, while the source speech window is
+The current synthesized voice rendering lasts {actual_seconds:.2f} seconds, while the source speech window is
 {target_seconds:.2f} seconds. Aim for natural spoken Czech occupying roughly 88–96% of that window.
 The current wording therefore needs to {direction}; an approximate text-length multiplier is {ratio:.2f}x.
 

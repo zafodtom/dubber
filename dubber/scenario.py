@@ -37,7 +37,19 @@ def make_scenario(video: str, segments: list[dict]) -> dict:
 
 def read_scenario(path: str | Path) -> dict:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("format") != "dubber-czech-scenario":
+    if not isinstance(data, dict):
+        raise ValueError("Soubor není český scénář ani projekt aplikace Dubber.")
+    if "format" not in data and "tts_provider" in data and "segments" in data:
+        validated = make_scenario(data.get("video", ""), data["segments"])
+        validated["segments"] = [
+            DubbingSegment(**{k: v for k, v in item.items()
+                              if k in DubbingSegment.__dataclass_fields__}).to_dict()
+            for item in data["segments"]
+        ]
+        validated["tts_provider"] = data.get("tts_provider", "xtts")
+        validated["xtts_default_profile"] = data.get("xtts_default_profile", "")
+        return validated
+    if data.get("format") != "dubber-czech-scenario":
         raise ValueError("Soubor není český scénář aplikace Dubber.")
     if data.get("version") != SCENARIO_VERSION:
         raise ValueError("Nepodporovaná verze českého scénáře.")

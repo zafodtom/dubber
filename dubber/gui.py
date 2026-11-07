@@ -14,16 +14,18 @@ from pathlib import Path
 import keyring
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from . import __version__
 from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
 from .pipeline import DubberPipeline
 from .tts_provider import GenerationCancelled
+from .moss import MossSession
 from .xtts import (
     MODEL_DOWNLOAD_GB,
     XttsManager,
@@ -79,7 +81,7 @@ class Worker(QObject):
     @Slot()
     def run(self) -> None:
         segments: list[DubbingSegment] = []
-        timed_video = self.mode in {"full", "render"}
+        timed_video = self.mode in {"full", "render", "rebuild"}
         started_at = datetime.now().astimezone() if timed_video else None
         start_clock = time.monotonic() if timed_video else None
         if started_at is not None:
@@ -109,15 +111,18 @@ class Worker(QObject):
 
             if self.mode == "xtts_test":
                 profiles = XttsProfileStore().available()
-                output = Path(tempfile.gettempdir()) / "dubber_xtts_voice_test.wav"
-                with XttsSession(
-                    home=p["xtts_home"],
-                    device=p["xtts_device"],
-                    profiles=profiles,
-                    default_profile=p["xtts_profile"],
-                    log=self.log.emit,
-                    cancel=self.cancel_event.is_set,
-                ) as session:
+                test_name = "dubber_moss_voice_test.wav" if p.get("tts_provider") == "moss" else "dubber_xtts_voice_test.wav"
+                output = Path(tempfile.gettempdir()) / test_name
+                if p.get("tts_provider") == "moss":
+                    session_factory = MossSession(
+                        profiles=profiles, default_profile=p["xtts_profile"],
+                        log=self.log.emit, cancel=self.cancel_event.is_set)
+                else:
+                    session_factory = XttsSession(
+                        home=p["xtts_home"], device=p["xtts_device"],
+                        profiles=profiles, default_profile=p["xtts_profile"],
+                        log=self.log.emit, cancel=self.cancel_event.is_set)
+                with session_factory as session:
                     take = session.synthesize(
                         "Toto je test lokálního českého hlasu v aplikaci Dubber.",
                         output,
@@ -139,6 +144,7 @@ class Worker(QObject):
                 xtts_home=p["xtts_home"],
                 xtts_device=p["xtts_device"],
                 xtts_default_profile=p["xtts_profile"],
+                tts_provider=p.get("tts_provider", "xtts"),
                 xtts_speed=p["xtts_speed"],
                 xtts_compact_pauses=p["xtts_compact_pauses"],
                 match_srt_duration=p["match_srt_duration"],
@@ -175,7 +181,13 @@ class Worker(QObject):
                 segments = [DubbingSegment(**d) for d in self.segment_dicts]
                 instruction = self.voice_instruction
 
-            if self.mode == "render" and int(p.get("segment_limit") or 0) > 0:
+            if self.mode == "repair":
+                summary = pipe.repair_moss_timing(segments)
+                self.segments_updated.emit([asdict(s) for s in segments])
+                self.finished.emit({"utility": "timing_repair", **summary})
+                return
+
+            if self.mode in {"render", "rebuild"} and int(p.get("segment_limit") or 0) > 0:
                 segments = segments[:int(p["segment_limit"])]
             result = pipe.render(
                 video=p["video"],
@@ -186,6 +198,7 @@ class Worker(QObject):
                 generate_mixed=p["mixed_output"],
                 segment_limit=int(p.get("segment_limit") or 0),
                 save_support_files=not p.get("only_final_video", True),
+                reuse_cached_only=self.mode == "rebuild",
             )
             self.segments_updated.emit([asdict(s) for s in segments])
             self.finished.emit(result)
@@ -252,6 +265,8 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Dubber – český AI dabing")
+        help_menu = self.menuBar().addMenu("Nápověda")
+        help_menu.addAction("O aplikaci…", self._show_about)
         self.resize(1260, 880)
         self.segments: list[dict] = []
         self._imported_scenario = False
@@ -267,6 +282,41 @@ class MainWindow(QMainWindow):
         self._load_settings()
         self._refresh_profiles()
         self._refresh_xtts_status()
+
+    def _show_about(self) -> None:
+        """Product information and developer attribution following the Trimenor About guide."""
+        dialog = QDialog(self)
+        dialog.setWindowTitle("O aplikaci Dubber")
+        dialog.setMinimumWidth(390)
+        layout = QVBoxLayout(dialog)
+        title = QLabel(f"<h2>Dubber <small>v{__version__}</small></h2>")
+        layout.addWidget(title)
+        description = QLabel(
+            "Lokální nástroj pro tvorbu českého AI dabingu videa "
+            "s hlasovými enginy MOSS-TTS a XTTS-v2."
+        )
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        publisher = QLabel(
+            'Vyvíjeno pod značkou <a href="https://github.com/zafodtom/trimenor">Trimenor</a>'
+        )
+        publisher.setOpenExternalLinks(True)
+        layout.addWidget(publisher)
+        project = QLabel(
+            '<a href="https://github.com/zafodtom/dubber">Projekt Dubber na GitHubu</a>'
+        )
+        project.setOpenExternalLinks(True)
+        layout.addWidget(project)
+        note = QLabel(
+            "Hlasové modely mají vlastní licenční podmínky. "
+            "Aplikace neobsahuje jejich modelové váhy."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -378,6 +428,10 @@ class MainWindow(QMainWindow):
         form.addRow("Maximální finální zrychlení (při překročení může řeč přesahovat)", self.max_tempo_factor)
         form.addRow("Cache", self.cache_enabled)
 
+        self.tts_provider = QComboBox()
+        self.tts_provider.addItem("XTTS-v2 (stabilní)", "xtts")
+        self.tts_provider.addItem("MOSS-TTS 4B (experiment, CPU)", "moss")
+
         self.xtts_home = FileRow("dir", "", optional=True)
         self.xtts_device = QComboBox()
         self.xtts_device.addItem("Auto", "auto")
@@ -430,6 +484,7 @@ class MainWindow(QMainWindow):
         xtts_actions_lay.addWidget(self.xtts_test_btn)
         xtts_actions_lay.addWidget(self.xtts_check_btn)
 
+        form.addRow("Hlasový engine", self.tts_provider)
         form.addRow("XTTS data / model", self.xtts_home)
         form.addRow("XTTS stav", self.xtts_status)
         form.addRow("XTTS zařízení", self.xtts_device)
@@ -446,7 +501,9 @@ class MainWindow(QMainWindow):
 
         info = QLabel(
             "XTTS-v2 běží v odděleném Python prostředí. Model se načte jednou pro celou dávku; "
-            "referenční hlas se klonuje z WAV a jeho embedding se v rámci dávky znovu používá."
+            "referenční hlas se klonuje z WAV a jeho embedding se v rámci dávky znovu používá. "
+            "MOSS běží samostatně v .venv-moss; vlastní XTTS profily s WAV lze použít i pro MOSS. "
+            "Vestavěné hlasy Coqui bez WAV se v MOSS nahradí výchozím hlasem."
         )
         info.setWordWrap(True)
         form.addRow("", info)
@@ -496,7 +553,7 @@ class MainWindow(QMainWindow):
         script_tab = QWidget()
         script_lay = QVBoxLayout(script_tab)
         script_lay.addWidget(QLabel(
-            "Hlas generuje pouze lokální XTTS-v2. OpenAI se používá jen pro překlad EN→CZ, pokud chybí české SRT."
+            "Hlas generuje lokální XTTS-v2 nebo MOSS-TTS. OpenAI se používá jen pro překlad EN→CZ, pokud chybí české SRT."
         ))
 
         self.table = QTableWidget(0, 8)
@@ -518,7 +575,7 @@ class MainWindow(QMainWindow):
         self.save_scenario_btn = QPushButton("Uložit český scénář…")
         self.save_scenario_btn.clicked.connect(self._save_scenario)
         row_actions.addWidget(self.save_scenario_btn)
-        self.load_scenario_btn = QPushButton("Načíst český scénář…")
+        self.load_scenario_btn = QPushButton("Načíst scénář / projekt…")
         self.load_scenario_btn.clicked.connect(self._load_scenario)
         row_actions.addWidget(self.load_scenario_btn)
         row_actions.addStretch(1)
@@ -580,6 +637,10 @@ class MainWindow(QMainWindow):
         self.prepare_btn.clicked.connect(lambda: self._start("prepare"))
         self.render_btn = QPushButton("Vytvořit hotové video")
         self.render_btn.clicked.connect(self._render_clicked)
+        self.rebuild_btn = QPushButton("Sestavit z cache (bez MOSS)")
+        self.rebuild_btn.clicked.connect(lambda: self._start("rebuild"))
+        self.repair_btn = QPushButton("Opravit časování CZ")
+        self.repair_btn.clicked.connect(lambda: self._start("repair"))
         self.cancel_btn = QPushButton("■ Přerušit")
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._cancel)
@@ -588,6 +649,8 @@ class MainWindow(QMainWindow):
         self.full_btn.clicked.connect(lambda: self._start("full"))
         controls.addWidget(self.prepare_btn)
         controls.addWidget(self.render_btn)
+        controls.addWidget(self.rebuild_btn)
+        controls.addWidget(self.repair_btn)
         controls.addWidget(self.cancel_btn)
         controls.addStretch(1)
         controls.addWidget(self.full_btn)
@@ -616,6 +679,8 @@ class MainWindow(QMainWindow):
         self.max_tempo_factor.setValue(float(data.get("max_tempo_factor", 1.25)))
         self.cache_enabled.setChecked(bool(data.get("cache_enabled", True)))
 
+        provider_index = self.tts_provider.findData(data.get("tts_provider", "xtts"))
+        self.tts_provider.setCurrentIndex(provider_index if provider_index >= 0 else 0)
         self.xtts_home.setText(data.get("xtts_home", str(default_xtts_home())))
         device_i = self.xtts_device.findData(data.get("xtts_device", "auto"))
         self.xtts_device.setCurrentIndex(device_i if device_i >= 0 else 0)
@@ -651,6 +716,7 @@ class MainWindow(QMainWindow):
             "ai_directing": self.ai_directing.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
+            "tts_provider": self.tts_provider.currentData() or "xtts",
             "xtts_home": self.xtts_home.text(),
             "xtts_device": self.xtts_device.currentData() or "auto",
             "xtts_profile": self.xtts_profile.currentText(),
@@ -693,6 +759,7 @@ class MainWindow(QMainWindow):
             "ai_directing": self.ai_directing.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
+            "tts_provider": self.tts_provider.currentData() or "xtts",
             "xtts_home": self.xtts_home.text() or str(default_xtts_home()),
             "xtts_device": self.xtts_device.currentData() or "auto",
             "xtts_profile": self.xtts_profile.currentText(),
@@ -711,16 +778,19 @@ class MainWindow(QMainWindow):
     def _validate_params(self, p: dict, mode: str, *, show_message: bool = True) -> bool:
         required: list[tuple[str, str]] = []
 
-        if mode in {"prepare", "full"}:
+        if mode in {"prepare", "full", "repair"}:
             if not p.get("cz_srt") and not p.get("en_vtt") and not p.get("en_srt"):
                 required.append(("CZ SRT, EN VTT nebo EN SRT", ""))
             if not p.get("cz_srt") and (p.get("en_vtt") or p.get("en_srt")) and not p.get("api_key"):
                 required.append(("OpenAI API key pro EN→CZ překlad", str(p.get("api_key") or "")))
 
+        if mode == "repair" and not p.get("api_key"):
+            required.append(("OpenAI API key pro opravu časování", ""))
+
         if p.get("adapt_czech_timing") and not p.get("api_key"):
             required.append(("OpenAI API key pro dabingovou adaptaci CZ textu", str(p.get("api_key") or "")))
 
-        if mode in {"full", "render", "regenerate"}:
+        if mode in {"full", "render", "regenerate", "rebuild", "repair"}:
             required += [
                 ("Video", str(p.get("video") or "")),
                 ("Výstupní složka", str(p.get("output_dir") or "")),
@@ -1134,7 +1204,7 @@ class MainWindow(QMainWindow):
 
     def _load_scenario(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Načíst český scénář", "", "Dubber scénář (*.json)"
+            self, "Načíst český scénář nebo projekt", "", "Dubber JSON (*.json)"
         )
         if not filename:
             return
@@ -1144,6 +1214,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, f"Scénář nelze načíst: {exc}")
             return
         self.video.setText(data["video"])
+        if data.get("tts_provider") == "moss":
+            idx = self.tts_provider.findData("moss")
+            if idx >= 0:
+                self.tts_provider.setCurrentIndex(idx)
+        profile = data.get("xtts_default_profile")
+        if profile:
+            idx = self.xtts_profile.findText(profile)
+            if idx >= 0:
+                self.xtts_profile.setCurrentIndex(idx)
         # Rendering an imported Czech script must not invoke new translation
         # or timing-based text rewriting.
         self.en_srt.setText("")
@@ -1154,8 +1233,8 @@ class MainWindow(QMainWindow):
         self._imported_scenario = True
         self.tabs.setCurrentIndex(1)
         self._log(
-            f"Český scénář načten: {len(self.segments)} replik. "
-            "Použijte Vytvořit hotové video (bez nového překladu)."
+            f"Český scénář/projekt načten: {len(self.segments)} replik. "
+            "Lze sestavit pouze z cache nebo opravit vybrané repliky."
         )
 
     def _render_clicked(self) -> None:
@@ -1179,7 +1258,7 @@ class MainWindow(QMainWindow):
         # Czech wording/profile and leave all other segment variants untouched.
         next_variant = int(seg.get("seed_variant", 0)) + 1
         self._log(
-            f"Regeneruji segment {seg_id} s XTTS seed variantou {next_variant}; "
+            f"Regeneruji segment {seg_id} s novým seedem {next_variant}; "
             "text i profil zůstávají stejné, ostatní repliky použijí cache."
         )
         seg["seed_variant"] = next_variant
@@ -1218,7 +1297,7 @@ class MainWindow(QMainWindow):
         self._save_settings()
 
         params = self._params()
-        segs = self._table_to_segments() if mode in {"render", "regenerate"} else None
+        segs = self._table_to_segments() if mode in {"render", "regenerate", "rebuild", "repair"} else None
         worker_mode = "render" if mode == "regenerate" else mode
         self._start_worker(
             worker_mode,
@@ -1301,6 +1380,20 @@ class MainWindow(QMainWindow):
         if utility in {"xtts_status", "xtts_install"}:
             self.xtts_status.setText(f"{files.get('state', '')} — {files.get('message', '')}")
             self._log(f"XTTS: {files.get('message', '')}")
+            return
+        if utility == "timing_repair":
+            self._log(
+                f"Oprava časování: změněno {files.get('changed', 0)} textů, "
+                f"neopravených {files.get('unresolved', 0)}. "
+                "Zkontrolujte scénář a spusťte Vytvořit hotové video. "
+                "Nezměněné repliky se načtou z cache."
+            )
+            QMessageBox.information(
+                self, APP_NAME,
+                f"Připraveno {files.get('changed', 0)} kratších replik. "
+                f"Neopraveno: {files.get('unresolved', 0)}. "
+                "Nyní zkontrolujte texty a spusťte render."
+            )
             return
         if utility == "xtts_test":
             text = (
@@ -1398,7 +1491,7 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, busy: bool) -> None:
         for w in (
-            self.prepare_btn, self.render_btn, self.full_btn, self.regen_btn,
+            self.prepare_btn, self.render_btn, self.rebuild_btn, self.repair_btn, self.full_btn, self.regen_btn,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
             self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
         ):

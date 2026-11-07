@@ -184,6 +184,21 @@ def _run_live(
     log(f"{label}: FFmpeg dokončen.")
 
 
+def source_video_duration(video: str | Path) -> float:
+    """Read the source container duration without decoding the source video."""
+    probe = subprocess.run(
+        [ffmpeg_exe(), "-hide_banner", "-i", str(video)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=30,
+    )
+    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)",
+                      probe.stderr or "")
+    if not match:
+        raise MediaError("Nelze zjistit délku původního videa.")
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
 def wav_duration(path: str | Path) -> float:
     with wave.open(str(path), "rb") as w:
         return w.getnframes() / float(w.getframerate())
@@ -716,7 +731,7 @@ def build_mixed_track(
         (
             f"[0:a:0]volume={duck_linear:.8f}:enable='{expr}'[ducked];"
             f"[1:a:0]volume={dub_linear:.8f}[dubmix];"
-            "[ducked][dubmix]amix=inputs=2:duration=longest:normalize=0,"
+            "[ducked][dubmix]amix=inputs=2:duration=first:normalize=0,"
             "alimiter=limit=0.891251[mix]"
         ),
         "-map", "[mix]",
@@ -749,19 +764,101 @@ def mux_video_mixed(
     ], log=log, label="CZ-mix MUX", timeout_seconds=timeout_seconds)
 
 
-def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path) -> None:
+def plan_dub_timing(
+    starts: list[float],
+    durations: list[float],
+    *,
+    max_shift: float = 0.25,
+    max_tempo: float = 1.08,
+) -> tuple[list[float], list[float], list[str]]:
+    """Resolve neighbouring voice overlaps without cutting samples.
+
+    Small overlaps are shared between the two starts. Larger ones may
+    accelerate the earlier clip by up to max_tempo. Any remainder is moved
+    forward and reported as a conspicuous sync warning.
+    """
+    if len(starts) != len(durations):
+        raise ValueError("Nesouhlasí počty začátků a délek replik.")
+    if any(d <= 0 for d in durations):
+        raise ValueError("Délka repliky musí být kladná.")
+    if max_shift < 0 or max_tempo < 1:
+        raise ValueError("Neplatné limity korekce.")
+    original = [float(x) for x in starts]
+    positions = original.copy()
+    factors = [1.0] * len(starts)
+    warnings: list[str] = []
+    for i in range(1, len(starts)):
+        previous_end = positions[i - 1] + durations[i - 1] / factors[i - 1]
+        overlap = previous_end - positions[i]
+        if overlap <= 0:
+            continue
+        # Tiny guard against millisecond rounding in FFmpeg adelay/atempo.
+        overlap += 0.015
+
+        # The previous voice can move earlier only into genuinely free space.
+        earliest = max(0.0, original[i - 1] - max_shift)
+        if i > 1:
+            earliest = max(
+                earliest,
+                positions[i - 2] + durations[i - 2] / factors[i - 2],
+            )
+        earlier = min(overlap / 2, max(0.0, positions[i - 1] - earliest))
+        positions[i - 1] -= earlier
+        remaining = overlap - earlier
+
+        later = min(remaining, max_shift)
+        positions[i] += later
+        remaining -= later
+
+        if remaining > 0.0001 and max_tempo > 1:
+            current_duration = durations[i - 1] / factors[i - 1]
+            target_duration = max(current_duration / max_tempo, current_duration - remaining)
+            revised_factor = durations[i - 1] / target_duration
+            gained = current_duration - target_duration
+            factors[i - 1] = revised_factor
+            remaining = max(0.0, remaining - gained)
+
+        # Keep every onset close to its ORIGINAL subtitle, not to a shifted
+        # predecessor. Unsolvable collisions may overlap, but never cascade
+        # into minutes of audio drift or silently truncate speech.
+        if remaining > 0.001:
+            warnings.append(
+                f"POZOR – Kolize {i}/{i+1}: nevyřešený překryv "
+                f"{remaining:.2f} s (původně {overlap:.2f} s). "
+                "Posun další repliky je omezen; upravte text nebo přegenerujte hlas."
+            )
+        else:
+            warnings.append(
+                f"Kolize {i}/{i+1}: překryv {overlap:.2f} s vyřešen "
+                f"posunem a tempem {factors[i-1]:.3f}×."
+            )
+    return positions, factors, warnings
+
+
+def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log: LogFn | None = None) -> None:
     active = [s for s in segments if s.audio_path and Path(s.audio_path).exists()]
     if not active:
         raise MediaError("Není k dispozici žádný vygenerovaný zvuk.")
 
+    # Sort for collision checks even if the source project was reordered.
+    active.sort(key=lambda seg: (seg.start, seg.id))
+    positions, factors, warnings = plan_dub_timing(
+        [seg.start for seg in active],
+        [wav_duration(seg.audio_path) for seg in active],
+    )
+    if log:
+        for warning in warnings:
+            log("Časová kolize dabingu: " + warning)
+
     args: list[str] = []
     filters: list[str] = []
     labels: list[str] = []
-    for i, seg in enumerate(active):
+    for i, (seg, position, factor) in enumerate(zip(active, positions, factors)):
         args += ["-i", seg.audio_path]
-        delay_ms = max(0, int(round(seg.start * 1000)))
+        delay_ms = max(0, int(round(position * 1000)))
         label = f"a{i}"
-        filters.append(f"[{i}:a]adelay={delay_ms}:all=1[{label}]")
+        tempo_filter = f"atempo={factor:.8f}," if factor > 1.00001 else ""
+        filters.append(f"[{i}:a]{tempo_filter}adelay={delay_ms}:all=1[{label}]")
         labels.append(f"[{label}]")
 
     filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0[dub]")
@@ -850,6 +947,15 @@ def mux_video_three_audio(
     output = Path(output)
     log = log or (lambda _: None)
 
+    source_length = source_video_duration(video)
+    dub_length = wav_duration(dub_wav)
+    if dub_length > source_length + 0.5:
+        raise MediaError(
+            f"Česká stopa přesahuje původní video o "
+            f"{dub_length - source_length:.2f} s. "
+            "Výstup se neprodlouží ani neusekne: zkontrolujte časování replik."
+        )
+    log(f"MUX: zdrojové video {source_length:.2f} s, dabing {dub_length:.2f} s")
     log(f"MUX: video = {video}")
     log(f"MUX: česká WAV = {dub_wav} ({dub_wav.stat().st_size / 1024 / 1024:.1f} MB)")
     log(f"MUX: mix WAV = {mixed_wav} ({mixed_wav.stat().st_size / 1024 / 1024:.1f} MB)")
@@ -862,6 +968,7 @@ def mux_video_three_audio(
         "-i", str(video),
         "-i", str(dub_wav),
         "-i", str(mixed_wav),
+        "-t", f"{source_length:.3f}",
         "-map", "0:v:0",
         "-map", "0:a:0",
         "-map", "1:a:0",

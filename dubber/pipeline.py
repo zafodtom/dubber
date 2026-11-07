@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 import re
 import shutil
 import tempfile
@@ -30,6 +31,8 @@ from .media import (
     transfer_source_pause_rhythm,
     trim_edge_silence,
     wav_duration,
+    plan_dub_timing,
+    source_video_duration,
 )
 from .models import DubbingSegment
 from .openai_service import OpenAIService
@@ -40,6 +43,7 @@ from .subtitles import (
 from .tts_cache import TTSCache
 from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
 from .xtts import XttsProfileStore, XttsSession, default_xtts_home
+from .moss import MossSession, moss_max_duration
 
 LogFn = Callable[[str], None]
 ProgressFn = Callable[[int], None]
@@ -65,6 +69,7 @@ class DubberPipeline:
         max_tempo_factor: float = 1.25,
         cache_enabled: bool = True,
         force_segment_ids: set[str] | None = None,
+        tts_provider: str = "xtts",
         cancel: CancelFn | None = None,
         log: LogFn | None = None,
         progress: ProgressFn | None = None,
@@ -91,6 +96,9 @@ class DubberPipeline:
         self.progress = progress or (lambda _: None)
         self.cache = TTSCache()
         self.xtts_profiles = XttsProfileStore().available()
+        if tts_provider not in {"xtts", "moss"}:
+            raise ValueError("Neznámý hlasový engine.")
+        self.tts_provider = tts_provider
 
     def prepare(
         self,
@@ -208,6 +216,15 @@ class DubberPipeline:
         if self.cancel():
             raise GenerationCancelled()
 
+    def _tts_session(self):
+        if self.tts_provider == "moss":
+            return MossSession(
+                profiles=self.xtts_profiles,
+                default_profile=self.xtts_default_profile,
+                log=self.log, cancel=self.cancel,
+            )
+        return self._xtts_session()
+
     def _xtts_session(self) -> XttsSession:
         return XttsSession(
             home=self.xtts_home,
@@ -303,7 +320,7 @@ class DubberPipeline:
     ) -> None:
         project_data = {
             "video": str(Path(video).resolve()),
-            "tts_provider": "xtts",
+            "tts_provider": self.tts_provider,
             "text_model": self.text_model,
             "xtts_home": self.xtts_home,
             "xtts_device": self.xtts_device,
@@ -341,6 +358,63 @@ class DubberPipeline:
             index += 1
         return candidate
 
+    def repair_moss_timing(self, segments: list[DubbingSegment]) -> dict[str, int]:
+        """Propose concise Czech lines using measured cached speech durations.
+
+        This phase never loads MOSS or changes existing cached WAVs. Only
+        changed text produces a new cache key at the subsequent render.
+        """
+        if self.tts_provider != "moss":
+            raise ValueError("Oprava délky je určena pro MOSS.")
+        if self.ai is None:
+            raise ValueError("Pro přeformulování je potřeba OpenAI API key.")
+        changed = 0
+        unresolved = 0
+        ordered = sorted(segments, key=lambda s: (s.start, s.id))
+        for i, seg in enumerate(ordered):
+            self._check_cancel()
+            if not seg.czech_text.strip():
+                continue
+            duration = max(0.0, float(seg.audio_duration))
+            if not duration:
+                # Missing speech requires re-generation, not a guessed rewrite.
+                unresolved += 1
+                self.log(f"Oprava [{seg.id}]: chybí audio; použijte přegenerování.")
+                continue
+            window = max(0.45, seg.end - seg.start)
+            if i + 1 < len(ordered):
+                window = min(window, max(0.45, ordered[i + 1].start - seg.start))
+            if duration <= window * 1.08:
+                continue
+            if seg.locked_text:
+                unresolved += 1
+                self.log(f"Oprava [{seg.id}]: text je uzamčen, přeskočeno.")
+                continue
+            try:
+                candidate = self.ai.retime_czech_segment(
+                    seg, actual_seconds=duration, target_seconds=window
+                ).strip()
+            except Exception as exc:
+                unresolved += 1
+                self.log(f"Oprava [{seg.id}]: přeformulování selhalo: {exc}")
+                continue
+            if not candidate or candidate == seg.czech_text or len(candidate) >= len(seg.czech_text):
+                unresolved += 1
+                self.log(f"Oprava [{seg.id}]: bez kratší smysluplné varianty.")
+                continue
+            old_len = len(seg.czech_text)
+            seg.czech_text = candidate
+            seg.audio_path = ""
+            seg.audio_duration = 0.0
+            seg.cache_key = ""
+            seg.cache_hit = False
+            seg.generation_error = ""
+            seg.timing_warning = "Zkrácený text čeká na syntézu."
+            changed += 1
+            self.log(f"Oprava [{seg.id}]: {old_len} -> {len(candidate)} znaků; "
+                     f"původní hlas {duration:.2f} s / okno {window:.2f} s.")
+        return {"changed": changed, "unresolved": unresolved}
+
     def render(
         self,
         video: str,
@@ -351,20 +425,30 @@ class DubberPipeline:
         generate_mixed: bool = True,
         segment_limit: int = 0,
         save_support_files: bool = True,
+        reuse_cached_only: bool = False,
     ) -> dict[str, str]:
+        if reuse_cached_only and self.tts_provider != "moss":
+            raise ValueError("Sestavení pouze z cache je zatím dostupné pro MOSS.")
+        if reuse_cached_only:
+            self.cache_enabled = True
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        stem = self._output_stem(out_dir, video, self.xtts_default_profile, segment_limit)
+        output_profile = (f"MOSS_{self.xtts_default_profile}"
+                          if self.tts_provider == "moss" else self.xtts_default_profile)
+        stem = self._output_stem(out_dir, video, output_profile, segment_limit)
         self.log(f"Výstupní varianta: {stem}")
         work = Path(tempfile.gettempdir()) / f"dubber_{uuid.uuid4().hex[:8]}"
         audio_dir = work / "a"
         audio_dir.mkdir(parents=True, exist_ok=True)
-        artifact_dir = out_dir if save_support_files else work
+        # MOSS jobs can run for hours: always preserve the generated project,
+        # subtitles and assembled WAVs even if MP4 validation later fails.
+        artifact_dir = out_dir if save_support_files or self.tts_provider == "moss" else work
         project_path = artifact_dir / f"{stem}_dubbing_project.json"
 
         self.log(f"Pracovní audio: {work}")
         self.log(
-            f"Hlasový engine: Local XTTS-v2 | zařízení: {self.xtts_device} | "
+            f"Hlasový engine: {self.tts_provider.upper()} | zařízení: "
+            f"{'cpu' if self.tts_provider == 'moss' else self.xtts_device} | "
             f"profil: {self.xtts_default_profile or '-'} | cache: {'ano' if self.cache_enabled else 'ne'}"
         )
 
@@ -376,7 +460,8 @@ class DubberPipeline:
         self.progress(26)
 
         try:
-            with self._xtts_session() as speech:
+            session = self._tts_session()
+            with (nullcontext(session) if reuse_cached_only else session) as speech:
                 for i, seg in enumerate(segments):
                     self._check_cancel()
                     available = self._available_seconds(segments, i)
@@ -386,6 +471,124 @@ class DubberPipeline:
                     seg.fallback_used = False
                     seg.fallback_reason = ""
                     seg.generation_seconds = 0.0
+
+                    if self.tts_provider == "moss":
+                        # MOSS has no XTTS-style speed/seed adaptation; one natural
+                        # generation per segment, cached by model, text and WAV hash.
+                        try:
+                            final_audio = audio_dir / f"{seg.id}.wav"
+                            profile_name = seg.voice_profile or self.xtts_default_profile
+                            # Optional text timing adaptation runs only for a
+                            # truly long Czech line. Cache-only rebuild never
+                            # changes wording or calls OpenAI.
+                            if (not reuse_cached_only and self.adapt_czech_timing
+                                    and self.ai is not None and not seg.locked_text):
+                                word_count = len(seg.czech_text.split())
+                                estimated = word_count / 2.8
+                                if word_count >= 4 and estimated > available * 1.3:
+                                    try:
+                                        shorter = self.ai.retime_czech_segment(
+                                            seg, actual_seconds=estimated,
+                                            target_seconds=available,
+                                        ).strip()
+                                        if shorter and len(shorter) < len(seg.czech_text):
+                                            self.log(
+                                                f"MOSS [{seg.id}]: zkrácení CZ textu "
+                                                f"{len(seg.czech_text)} -> {len(shorter)} znaků "
+                                                "před syntézou."
+                                            )
+                                            seg.czech_text = shorter
+                                    except Exception as exc:
+                                        self.log(f"MOSS [{seg.id}]: adaptace textu přeskočena: {exc}")
+                            limit = moss_max_duration(available)
+                            take = None
+                            cache_key = ""
+                            # A previous run may have cached a runaway 40.96 s
+                            # take. Always validate restored WAVs as well.
+                            for attempt in range(3):
+                                self._check_cancel()
+                                seed_variant = seg.seed_variant + attempt
+                                payload = {
+                                    "schema": 5, "provider": "moss",
+                                    "model": speech.model_id, "text": seg.czech_text,
+                                    "profile": speech.profile_identity(profile_name),
+                                    "language": "cs", "seed_variant": seed_variant,
+                                }
+                                cache_key = self.cache.key(payload)
+                                restored = (
+                                    self.cache.restore(payload, final_audio)
+                                    if self.cache_enabled and seg.id not in self.force_segment_ids
+                                    else None
+                                )
+                                if restored is None:
+                                    if reuse_cached_only:
+                                        self.log(f"MOSS [{seg.id}]: bez hotového WAV v cache; přeskočeno.")
+                                        continue
+                                    take = speech.synthesize(
+                                        seg.czech_text, final_audio,
+                                        target_seconds=available,
+                                        segment_id=seg.id, voice_profile=profile_name,
+                                        seed_variant=seed_variant,
+                                    )
+                                else:
+                                    take = TTSTake(
+                                        provider_id="moss", model_id=speech.model_id,
+                                        device="cpu", cache_hit=True,
+                                    )
+                                duration = wav_duration(final_audio)
+                                if duration > limit:
+                                    self.log(
+                                        f"MOSS [{seg.id}] pokus {attempt+1}/3: "
+                                        f"vadná délka {duration:.2f} s "
+                                        f"(okno {available:.2f} s, limit {limit:.2f} s); "
+                                        "zkouším jiný seed."
+                                    )
+                                    final_audio.unlink(missing_ok=True)
+                                    take = None
+                                    continue
+                                if self.cache_enabled and restored is None:
+                                    self.cache.store(payload, final_audio, {
+                                        "provider_id": "moss",
+                                        "model_id": take.model_id,
+                                        "device": "cpu",
+                                        "generation_seconds": take.generation_seconds,
+                                    })
+                                break
+                            if take is None:
+                                if reuse_cached_only:
+                                    raise TTSProviderError(f"Replika {seg.id}: bez platného WAV v cache.", kind="runtime")
+                                raise TTSProviderError(
+                                    f"Replika {seg.id}: MOSS ani po 3 pokusech "
+                                    f"nevytvořil přiměřeně dlouhý hlas "
+                                    f"(časové okno {available:.2f} s). "
+                                    "Žádný výstup nebyl uříznut.",
+                                    kind="runtime",
+                                )
+                            seg.audio_path = str(final_audio)
+                            seg.audio_duration = wav_duration(final_audio)
+                            seg.speed = 1.0
+                            seg.tts_model_used = speech.model_id
+                            seg.cache_key = cache_key
+                            seg.cache_hit = bool(take.cache_hit)
+                            seg.generation_seconds = float(take.generation_seconds)
+                            self.log(
+                                f"MOSS {i+1}/{total} [{seg.id}]: "
+                                f"{seg.audio_duration:.2f}/{available:.2f} s | "
+                                f"{'cache HIT' if take.cache_hit else f'CPU {take.generation_seconds:.1f} s'}"
+                            )
+                        except GenerationCancelled:
+                            raise
+                        except Exception as exc:
+                            seg.audio_path = ""
+                            seg.audio_duration = 0.0
+                            seg.generation_error = str(exc)
+                            failed.append(seg.id)
+                            self.log(f"CHYBA MOSS [{seg.id}]: {exc}")
+                        self._save_project(
+                            path=project_path, video=video,
+                            voice_instruction=voice_instruction, segments=segments)
+                        self.progress(26 + int(56 * (i + 1) / total))
+                        continue
 
                     profile_label = seg.voice_profile or self.xtts_default_profile
                     self.log(
@@ -747,16 +950,43 @@ class DubberPipeline:
         active = [s for s in segments if s.audio_path and Path(s.audio_path).exists()]
         if not active:
             raise TTSProviderError("Nevznikl žádný použitelný dabingový segment.", kind="runtime")
+        if failed:
+            self.log(f"UPOZORNĚNÍ: {len(failed)} chybějících replik: {', '.join(failed)}.")
+            self._save_project(path=out_dir / f"{stem}_dubbing_project.json", video=video,
+                               voice_instruction=voice_instruction, segments=segments)
 
         # Text may have been timing-adapted during local XTTS rendering.
         # Rewrite the exported subtitle file with the actually selected wording.
         write_srt(artifact_dir / f"{stem}_CZ_dubbing.srt", segments)
 
+        # Check overflow before mixing/encoding. Keep every WAV and the
+        # project intact so an overlong ending can be repaired from cache.
+        ordered_active = sorted(active, key=lambda s: (s.start, s.id))
+        positions, tempo, _ = plan_dub_timing(
+            [seg.start for seg in ordered_active],
+            [wav_duration(seg.audio_path) for seg in ordered_active],
+        )
+        latest_end = max(
+            pos + wav_duration(seg.audio_path) / factor
+            for pos, seg, factor in zip(positions, ordered_active, tempo)
+        )
+        original_end = source_video_duration(video)
+        if latest_end > original_end + 0.12:
+            self._save_project(path=out_dir / f"{stem}_dubbing_project.json",
+                               video=video, voice_instruction=voice_instruction,
+                               segments=segments)
+            raise MediaError(
+                f"Český hlas končí v {latest_end:.2f} s, ale video v "
+                f"{original_end:.2f} s (přesah {latest_end-original_end:.2f} s). "
+                "Projekt a cache zůstávají zachované. Zkraťte poslední "
+                "repliky funkcí Opravit časování a spusťte pouze dotčené hlasy."
+            )
+
         self.progress(84)
         self.log("Skládám českou zvukovou stopu…")
         raw_dub_track = work / "dub_unmatched.wav"
         dub_track = artifact_dir / f"{stem}_CZ_dubbing.wav"
-        build_dub_track(active, raw_dub_track)
+        build_dub_track(active, raw_dub_track, log=self.log)
 
         loudness_metrics: dict[str, float] = {}
         if self.loudness_match:
@@ -821,8 +1051,10 @@ class DubberPipeline:
                 self.log(f"Varování: CZ-only variantu se nepodařilo vytvořit: {exc}")
 
         safe_rmtree(work)
-        if not save_support_files:
+        if not save_support_files and self.tts_provider != "moss":
             self.log("Uložen pouze finální MP4; pracovní WAV, CZ SRT a projektové soubory odstraněny.")
+        elif not save_support_files:
+            self.log("MOSS: projekt a WAV stopy ponechány vedle MP4 pro další opravy bez nové syntézy.")
         self.progress(100)
         self.log(
             "Hotovo – hlavní MP4 obsahuje vždy tři audio stopy: "
