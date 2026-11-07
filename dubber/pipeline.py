@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 import re
 import shutil
 import tempfile
@@ -365,7 +366,12 @@ class DubberPipeline:
         generate_mixed: bool = True,
         segment_limit: int = 0,
         save_support_files: bool = True,
+        reuse_cached_only: bool = False,
     ) -> dict[str, str]:
+        if reuse_cached_only and self.tts_provider != "moss":
+            raise ValueError("Sestavení pouze z cache je zatím dostupné pro MOSS.")
+        if reuse_cached_only:
+            self.cache_enabled = True
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         output_profile = (f"MOSS_{self.xtts_default_profile}"
@@ -393,7 +399,8 @@ class DubberPipeline:
         self.progress(26)
 
         try:
-            with self._tts_session() as speech:
+            session = self._tts_session()
+            with (nullcontext(session) if reuse_cached_only else session) as speech:
                 for i, seg in enumerate(segments):
                     self._check_cancel()
                     available = self._available_seconds(segments, i)
@@ -410,6 +417,28 @@ class DubberPipeline:
                         try:
                             final_audio = audio_dir / f"{seg.id}.wav"
                             profile_name = seg.voice_profile or self.xtts_default_profile
+                            # Optional text timing adaptation runs only for a
+                            # truly long Czech line. Cache-only rebuild never
+                            # changes wording or calls OpenAI.
+                            if (not reuse_cached_only and self.adapt_czech_timing
+                                    and self.ai is not None and not seg.locked_text):
+                                word_count = len(seg.czech_text.split())
+                                estimated = word_count / 2.8
+                                if word_count >= 4 and estimated > available * 1.3:
+                                    try:
+                                        shorter = self.ai.retime_czech_segment(
+                                            seg, actual_seconds=estimated,
+                                            target_seconds=available,
+                                        ).strip()
+                                        if shorter and len(shorter) < len(seg.czech_text):
+                                            self.log(
+                                                f"MOSS [{seg.id}]: zkrácení CZ textu "
+                                                f"{len(seg.czech_text)} -> {len(shorter)} znaků "
+                                                "před syntézou."
+                                            )
+                                            seg.czech_text = shorter
+                                    except Exception as exc:
+                                        self.log(f"MOSS [{seg.id}]: adaptace textu přeskočena: {exc}")
                             limit = moss_max_duration(available)
                             take = None
                             cache_key = ""
@@ -431,6 +460,9 @@ class DubberPipeline:
                                     else None
                                 )
                                 if restored is None:
+                                    if reuse_cached_only:
+                                        self.log(f"MOSS [{seg.id}]: bez hotového WAV v cache; přeskočeno.")
+                                        continue
                                     take = speech.synthesize(
                                         seg.czech_text, final_audio,
                                         target_seconds=available,
@@ -462,6 +494,8 @@ class DubberPipeline:
                                     })
                                 break
                             if take is None:
+                                if reuse_cached_only:
+                                    raise TTSProviderError(f"Replika {seg.id}: bez platného WAV v cache.", kind="runtime")
                                 raise TTSProviderError(
                                     f"Replika {seg.id}: MOSS ani po 3 pokusech "
                                     f"nevytvořil přiměřeně dlouhý hlas "
@@ -855,6 +889,10 @@ class DubberPipeline:
         active = [s for s in segments if s.audio_path and Path(s.audio_path).exists()]
         if not active:
             raise TTSProviderError("Nevznikl žádný použitelný dabingový segment.", kind="runtime")
+        if failed:
+            self.log(f"UPOZORNĚNÍ: {len(failed)} chybějících replik: {', '.join(failed)}.")
+            self._save_project(path=out_dir / f"{stem}_dubbing_project.json", video=video,
+                               voice_instruction=voice_instruction, segments=segments)
 
         # Text may have been timing-adapted during local XTTS rendering.
         # Rewrite the exported subtitle file with the actually selected wording.
