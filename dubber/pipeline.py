@@ -31,6 +31,8 @@ from .media import (
     transfer_source_pause_rhythm,
     trim_edge_silence,
     wav_duration,
+    plan_dub_timing,
+    source_video_duration,
 )
 from .models import DubbingSegment
 from .openai_service import OpenAIService
@@ -355,6 +357,63 @@ class DubberPipeline:
             candidate = f"{base}_{index}"
             index += 1
         return candidate
+
+    def repair_moss_timing(self, segments: list[DubbingSegment]) -> dict[str, int]:
+        """Propose concise Czech lines using measured cached speech durations.
+
+        This phase never loads MOSS or changes existing cached WAVs. Only
+        changed text produces a new cache key at the subsequent render.
+        """
+        if self.tts_provider != "moss":
+            raise ValueError("Oprava délky je určena pro MOSS.")
+        if self.ai is None:
+            raise ValueError("Pro přeformulování je potřeba OpenAI API key.")
+        changed = 0
+        unresolved = 0
+        ordered = sorted(segments, key=lambda s: (s.start, s.id))
+        for i, seg in enumerate(ordered):
+            self._check_cancel()
+            if not seg.czech_text.strip():
+                continue
+            duration = max(0.0, float(seg.audio_duration))
+            if not duration:
+                # Missing speech requires re-generation, not a guessed rewrite.
+                unresolved += 1
+                self.log(f"Oprava [{seg.id}]: chybí audio; použijte přegenerování.")
+                continue
+            window = max(0.45, seg.end - seg.start)
+            if i + 1 < len(ordered):
+                window = min(window, max(0.45, ordered[i + 1].start - seg.start))
+            if duration <= window * 1.08:
+                continue
+            if seg.locked_text:
+                unresolved += 1
+                self.log(f"Oprava [{seg.id}]: text je uzamčen, přeskočeno.")
+                continue
+            try:
+                candidate = self.ai.retime_czech_segment(
+                    seg, actual_seconds=duration, target_seconds=window
+                ).strip()
+            except Exception as exc:
+                unresolved += 1
+                self.log(f"Oprava [{seg.id}]: přeformulování selhalo: {exc}")
+                continue
+            if not candidate or candidate == seg.czech_text or len(candidate) >= len(seg.czech_text):
+                unresolved += 1
+                self.log(f"Oprava [{seg.id}]: bez kratší smysluplné varianty.")
+                continue
+            old_len = len(seg.czech_text)
+            seg.czech_text = candidate
+            seg.audio_path = ""
+            seg.audio_duration = 0.0
+            seg.cache_key = ""
+            seg.cache_hit = False
+            seg.generation_error = ""
+            seg.timing_warning = "Zkrácený text čeká na syntézu."
+            changed += 1
+            self.log(f"Oprava [{seg.id}]: {old_len} -> {len(candidate)} znaků; "
+                     f"původní hlas {duration:.2f} s / okno {window:.2f} s.")
+        return {"changed": changed, "unresolved": unresolved}
 
     def render(
         self,
@@ -899,6 +958,29 @@ class DubberPipeline:
         # Text may have been timing-adapted during local XTTS rendering.
         # Rewrite the exported subtitle file with the actually selected wording.
         write_srt(artifact_dir / f"{stem}_CZ_dubbing.srt", segments)
+
+        # Check overflow before mixing/encoding. Keep every WAV and the
+        # project intact so an overlong ending can be repaired from cache.
+        ordered_active = sorted(active, key=lambda s: (s.start, s.id))
+        positions, tempo, _ = plan_dub_timing(
+            [seg.start for seg in ordered_active],
+            [wav_duration(seg.audio_path) for seg in ordered_active],
+        )
+        latest_end = max(
+            pos + wav_duration(seg.audio_path) / factor
+            for pos, seg, factor in zip(positions, ordered_active, tempo)
+        )
+        original_end = source_video_duration(video)
+        if latest_end > original_end + 0.12:
+            self._save_project(path=out_dir / f"{stem}_dubbing_project.json",
+                               video=video, voice_instruction=voice_instruction,
+                               segments=segments)
+            raise MediaError(
+                f"Český hlas končí v {latest_end:.2f} s, ale video v "
+                f"{original_end:.2f} s (přesah {latest_end-original_end:.2f} s). "
+                "Projekt a cache zůstávají zachované. Zkraťte poslední "
+                "repliky funkcí Opravit časování a spusťte pouze dotčené hlasy."
+            )
 
         self.progress(84)
         self.log("Skládám českou zvukovou stopu…")
