@@ -381,7 +381,9 @@ class DubberPipeline:
         work = Path(tempfile.gettempdir()) / f"dubber_{uuid.uuid4().hex[:8]}"
         audio_dir = work / "a"
         audio_dir.mkdir(parents=True, exist_ok=True)
-        artifact_dir = out_dir if save_support_files else work
+        # MOSS jobs can run for hours: always preserve the generated project,
+        # subtitles and assembled WAVs even if MP4 validation later fails.
+        artifact_dir = out_dir if save_support_files or self.tts_provider == "moss" else work
         project_path = artifact_dir / f"{stem}_dubbing_project.json"
 
         self.log(f"Pracovní audio: {work}")
@@ -967,8 +969,10 @@ class DubberPipeline:
                 self.log(f"Varování: CZ-only variantu se nepodařilo vytvořit: {exc}")
 
         safe_rmtree(work)
-        if not save_support_files:
+        if not save_support_files and self.tts_provider != "moss":
             self.log("Uložen pouze finální MP4; pracovní WAV, CZ SRT a projektové soubory odstraněny.")
+        elif not save_support_files:
+            self.log("MOSS: projekt a WAV stopy ponechány vedle MP4 pro další opravy bez nové syntézy.")
         self.progress(100)
         self.log(
             "Hotovo – hlavní MP4 obsahuje vždy tři audio stopy: "
