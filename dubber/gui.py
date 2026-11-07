@@ -80,7 +80,7 @@ class Worker(QObject):
     @Slot()
     def run(self) -> None:
         segments: list[DubbingSegment] = []
-        timed_video = self.mode in {"full", "render"}
+        timed_video = self.mode in {"full", "render", "rebuild"}
         started_at = datetime.now().astimezone() if timed_video else None
         start_clock = time.monotonic() if timed_video else None
         if started_at is not None:
@@ -180,7 +180,7 @@ class Worker(QObject):
                 segments = [DubbingSegment(**d) for d in self.segment_dicts]
                 instruction = self.voice_instruction
 
-            if self.mode == "render" and int(p.get("segment_limit") or 0) > 0:
+            if self.mode in {"render", "rebuild"} and int(p.get("segment_limit") or 0) > 0:
                 segments = segments[:int(p["segment_limit"])]
             result = pipe.render(
                 video=p["video"],
@@ -191,6 +191,7 @@ class Worker(QObject):
                 generate_mixed=p["mixed_output"],
                 segment_limit=int(p.get("segment_limit") or 0),
                 save_support_files=not p.get("only_final_video", True),
+                reuse_cached_only=self.mode == "rebuild",
             )
             self.segments_updated.emit([asdict(s) for s in segments])
             self.finished.emit(result)
@@ -530,7 +531,7 @@ class MainWindow(QMainWindow):
         self.save_scenario_btn = QPushButton("Uložit český scénář…")
         self.save_scenario_btn.clicked.connect(self._save_scenario)
         row_actions.addWidget(self.save_scenario_btn)
-        self.load_scenario_btn = QPushButton("Načíst český scénář…")
+        self.load_scenario_btn = QPushButton("Načíst scénář / projekt…")
         self.load_scenario_btn.clicked.connect(self._load_scenario)
         row_actions.addWidget(self.load_scenario_btn)
         row_actions.addStretch(1)
@@ -592,6 +593,8 @@ class MainWindow(QMainWindow):
         self.prepare_btn.clicked.connect(lambda: self._start("prepare"))
         self.render_btn = QPushButton("Vytvořit hotové video")
         self.render_btn.clicked.connect(self._render_clicked)
+        self.rebuild_btn = QPushButton("Sestavit z cache (bez MOSS)")
+        self.rebuild_btn.clicked.connect(lambda: self._start("rebuild"))
         self.cancel_btn = QPushButton("■ Přerušit")
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._cancel)
@@ -600,6 +603,7 @@ class MainWindow(QMainWindow):
         self.full_btn.clicked.connect(lambda: self._start("full"))
         controls.addWidget(self.prepare_btn)
         controls.addWidget(self.render_btn)
+        controls.addWidget(self.rebuild_btn)
         controls.addWidget(self.cancel_btn)
         controls.addStretch(1)
         controls.addWidget(self.full_btn)
@@ -736,7 +740,7 @@ class MainWindow(QMainWindow):
         if p.get("adapt_czech_timing") and not p.get("api_key"):
             required.append(("OpenAI API key pro dabingovou adaptaci CZ textu", str(p.get("api_key") or "")))
 
-        if mode in {"full", "render", "regenerate"}:
+        if mode in {"full", "render", "regenerate", "rebuild"}:
             required += [
                 ("Video", str(p.get("video") or "")),
                 ("Výstupní složka", str(p.get("output_dir") or "")),
@@ -1150,7 +1154,7 @@ class MainWindow(QMainWindow):
 
     def _load_scenario(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Načíst český scénář", "", "Dubber scénář (*.json)"
+            self, "Načíst český scénář nebo projekt", "", "Dubber JSON (*.json)"
         )
         if not filename:
             return
@@ -1160,6 +1164,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, f"Scénář nelze načíst: {exc}")
             return
         self.video.setText(data["video"])
+        if data.get("tts_provider") == "moss":
+            idx = self.tts_provider.findData("moss")
+            if idx >= 0:
+                self.tts_provider.setCurrentIndex(idx)
+        profile = data.get("xtts_default_profile")
+        if profile:
+            idx = self.xtts_profile.findText(profile)
+            if idx >= 0:
+                self.xtts_profile.setCurrentIndex(idx)
         # Rendering an imported Czech script must not invoke new translation
         # or timing-based text rewriting.
         self.en_srt.setText("")
@@ -1170,8 +1183,8 @@ class MainWindow(QMainWindow):
         self._imported_scenario = True
         self.tabs.setCurrentIndex(1)
         self._log(
-            f"Český scénář načten: {len(self.segments)} replik. "
-            "Použijte Vytvořit hotové video (bez nového překladu)."
+            f"Český scénář/projekt načten: {len(self.segments)} replik. "
+            "Lze sestavit pouze z cache nebo opravit vybrané repliky."
         )
 
     def _render_clicked(self) -> None:
@@ -1195,7 +1208,7 @@ class MainWindow(QMainWindow):
         # Czech wording/profile and leave all other segment variants untouched.
         next_variant = int(seg.get("seed_variant", 0)) + 1
         self._log(
-            f"Regeneruji segment {seg_id} s XTTS seed variantou {next_variant}; "
+            f"Regeneruji segment {seg_id} s novým seedem {next_variant}; "
             "text i profil zůstávají stejné, ostatní repliky použijí cache."
         )
         seg["seed_variant"] = next_variant
@@ -1234,7 +1247,7 @@ class MainWindow(QMainWindow):
         self._save_settings()
 
         params = self._params()
-        segs = self._table_to_segments() if mode in {"render", "regenerate"} else None
+        segs = self._table_to_segments() if mode in {"render", "regenerate", "rebuild"} else None
         worker_mode = "render" if mode == "regenerate" else mode
         self._start_worker(
             worker_mode,
@@ -1414,7 +1427,7 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, busy: bool) -> None:
         for w in (
-            self.prepare_btn, self.render_btn, self.full_btn, self.regen_btn,
+            self.prepare_btn, self.render_btn, self.rebuild_btn, self.full_btn, self.regen_btn,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
             self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
         ):
