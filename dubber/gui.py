@@ -14,12 +14,13 @@ from pathlib import Path
 import keyring
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from . import __version__
 from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
 from .pipeline import DubberPipeline
@@ -264,6 +265,8 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Dubber – český AI dabing")
+        help_menu = self.menuBar().addMenu("Nápověda")
+        help_menu.addAction("O aplikaci…", self._show_about)
         self.resize(1260, 880)
         self.segments: list[dict] = []
         self._imported_scenario = False
@@ -279,6 +282,41 @@ class MainWindow(QMainWindow):
         self._load_settings()
         self._refresh_profiles()
         self._refresh_xtts_status()
+
+    def _show_about(self) -> None:
+        """Product information and developer attribution following the Trimenor About guide."""
+        dialog = QDialog(self)
+        dialog.setWindowTitle("O aplikaci Dubber")
+        dialog.setMinimumWidth(390)
+        layout = QVBoxLayout(dialog)
+        title = QLabel(f"<h2>Dubber <small>v{__version__}</small></h2>")
+        layout.addWidget(title)
+        description = QLabel(
+            "Lokální nástroj pro tvorbu českého AI dabingu videa "
+            "s hlasovými enginy MOSS-TTS a XTTS-v2."
+        )
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        publisher = QLabel(
+            'Vyvíjeno pod značkou <a href="https://github.com/zafodtom/trimenor">Trimenor</a>'
+        )
+        publisher.setOpenExternalLinks(True)
+        layout.addWidget(publisher)
+        project = QLabel(
+            '<a href="https://github.com/zafodtom/dubber">Projekt Dubber na GitHubu</a>'
+        )
+        project.setOpenExternalLinks(True)
+        layout.addWidget(project)
+        note = QLabel(
+            "Hlasové modely mají vlastní licenční podmínky. "
+            "Aplikace neobsahuje jejich modelové váhy."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
 
     def _build_ui(self) -> None:
         root = QWidget()
