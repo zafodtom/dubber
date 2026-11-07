@@ -40,3 +40,23 @@ def test_scenario_rejects_invalid_or_duplicate_segments(tmp_path: Path) -> None:
     path.write_text('{"format":"other","version":1,"segments":[]}', encoding="utf-8")
     with pytest.raises(ValueError):
         read_scenario(path)
+
+
+def test_saved_moss_project_can_be_imported_for_cached_rebuild(tmp_path: Path) -> None:
+    import json
+
+    path = tmp_path / "project.json"
+    project = {
+        "video": "video.mp4",
+        "tts_provider": "moss",
+        "xtts_default_profile": "Beauty Ray",
+        "segments": [{**SEGMENTS[0], "audio_duration": 1.4,
+                      "generation_error": "previous error", "seed_variant": 2}],
+    }
+    path.write_text(json.dumps(project), encoding="utf-8")
+    loaded = read_scenario(path)
+    assert loaded["tts_provider"] == "moss"
+    assert loaded["xtts_default_profile"] == "Beauty Ray"
+    assert loaded["segments"][0]["czech_text"] == "Ahoj!"
+    assert loaded["segments"][0]["seed_variant"] == 2
+    assert loaded["segments"][0]["audio_duration"] == 1.4
