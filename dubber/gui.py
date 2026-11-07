@@ -180,6 +180,12 @@ class Worker(QObject):
                 segments = [DubbingSegment(**d) for d in self.segment_dicts]
                 instruction = self.voice_instruction
 
+            if self.mode == "repair":
+                summary = pipe.repair_moss_timing(segments)
+                self.segments_updated.emit([asdict(s) for s in segments])
+                self.finished.emit({"utility": "timing_repair", **summary})
+                return
+
             if self.mode in {"render", "rebuild"} and int(p.get("segment_limit") or 0) > 0:
                 segments = segments[:int(p["segment_limit"])]
             result = pipe.render(
@@ -595,6 +601,8 @@ class MainWindow(QMainWindow):
         self.render_btn.clicked.connect(self._render_clicked)
         self.rebuild_btn = QPushButton("Sestavit z cache (bez MOSS)")
         self.rebuild_btn.clicked.connect(lambda: self._start("rebuild"))
+        self.repair_btn = QPushButton("Opravit časování CZ")
+        self.repair_btn.clicked.connect(lambda: self._start("repair"))
         self.cancel_btn = QPushButton("■ Přerušit")
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._cancel)
@@ -604,6 +612,7 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.prepare_btn)
         controls.addWidget(self.render_btn)
         controls.addWidget(self.rebuild_btn)
+        controls.addWidget(self.repair_btn)
         controls.addWidget(self.cancel_btn)
         controls.addStretch(1)
         controls.addWidget(self.full_btn)
@@ -731,16 +740,19 @@ class MainWindow(QMainWindow):
     def _validate_params(self, p: dict, mode: str, *, show_message: bool = True) -> bool:
         required: list[tuple[str, str]] = []
 
-        if mode in {"prepare", "full"}:
+        if mode in {"prepare", "full", "repair"}:
             if not p.get("cz_srt") and not p.get("en_vtt") and not p.get("en_srt"):
                 required.append(("CZ SRT, EN VTT nebo EN SRT", ""))
             if not p.get("cz_srt") and (p.get("en_vtt") or p.get("en_srt")) and not p.get("api_key"):
                 required.append(("OpenAI API key pro EN→CZ překlad", str(p.get("api_key") or "")))
 
+        if mode == "repair" and not p.get("api_key"):
+            required.append(("OpenAI API key pro opravu časování", ""))
+
         if p.get("adapt_czech_timing") and not p.get("api_key"):
             required.append(("OpenAI API key pro dabingovou adaptaci CZ textu", str(p.get("api_key") or "")))
 
-        if mode in {"full", "render", "regenerate", "rebuild"}:
+        if mode in {"full", "render", "regenerate", "rebuild", "repair"}:
             required += [
                 ("Video", str(p.get("video") or "")),
                 ("Výstupní složka", str(p.get("output_dir") or "")),
@@ -1247,7 +1259,7 @@ class MainWindow(QMainWindow):
         self._save_settings()
 
         params = self._params()
-        segs = self._table_to_segments() if mode in {"render", "regenerate", "rebuild"} else None
+        segs = self._table_to_segments() if mode in {"render", "regenerate", "rebuild", "repair"} else None
         worker_mode = "render" if mode == "regenerate" else mode
         self._start_worker(
             worker_mode,
@@ -1330,6 +1342,20 @@ class MainWindow(QMainWindow):
         if utility in {"xtts_status", "xtts_install"}:
             self.xtts_status.setText(f"{files.get('state', '')} — {files.get('message', '')}")
             self._log(f"XTTS: {files.get('message', '')}")
+            return
+        if utility == "timing_repair":
+            self._log(
+                f"Oprava časování: změněno {files.get('changed', 0)} textů, "
+                f"neopravených {files.get('unresolved', 0)}. "
+                "Zkontrolujte scénář a spusťte Vytvořit hotové video. "
+                "Nezměněné repliky se načtou z cache."
+            )
+            QMessageBox.information(
+                self, APP_NAME,
+                f"Připraveno {files.get('changed', 0)} kratších replik. "
+                f"Neopraveno: {files.get('unresolved', 0)}. "
+                "Nyní zkontrolujte texty a spusťte render."
+            )
             return
         if utility == "xtts_test":
             text = (
@@ -1427,7 +1453,7 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, busy: bool) -> None:
         for w in (
-            self.prepare_btn, self.render_btn, self.rebuild_btn, self.full_btn, self.regen_btn,
+            self.prepare_btn, self.render_btn, self.rebuild_btn, self.repair_btn, self.full_btn, self.regen_btn,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
             self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
         ):
