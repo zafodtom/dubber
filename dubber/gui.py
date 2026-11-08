@@ -234,8 +234,8 @@ class FileRow(QWidget):
         btn.clicked.connect(self.browse)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.edit, 1)
         lay.addWidget(btn)
+        lay.addWidget(self.edit, 1)
 
     def browse(self) -> None:
         if self.mode == "dir":
