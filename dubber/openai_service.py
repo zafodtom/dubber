@@ -105,9 +105,11 @@ The English text is the meaning source; existing Czech is only a draft and may b
 Preserve tone, explicit adult terminology and intent when present. Do not sanitize or intensify it.
 Maintain continuity of person, grammatical gender, relationship, formality and recurring vocabulary across turns.
 Do NOT write subtitle-like fragments. Each output should sound like one naturally spoken turn that flows into
-its neighbours. Make each Czech turn naturally fit its provided duration. At a normal Czech speaking pace,
-aim to occupy roughly 85–100% of the provided speech window rather than finishing much too early.
-Do not pad with meaningless filler, but do not over-compress the translation just to be concise.
+its neighbours. Make each Czech turn naturally fit its provided duration. At the actual local MOSS speaking pace, target concise Czech that can be spoken within
+roughly 85–95% of each provided speech window. Prefer short, idiomatic formulations;
+avoid translation expansion, repeated qualifiers, redundant pronouns or extra fillers.
+Keep the complete core meaning, but prioritize the fixed video timeline over matching
+English sentence length. Do not insert padding or dramatic pauses.
 Prefer colloquial Czech over literal translation. Never add facts.
 For delivery, return an empty string unless a genuinely important local change is required.
 Return strict JSON only:
