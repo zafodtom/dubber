@@ -11,6 +11,7 @@ from dubber.media import (
     match_dub_loudness_to_original,
     natural_slowdown_factor,
     measure_integrated_lufs,
+    relative_dialogue_gains,
     mux_video_dual_audio,
     mux_video_mixed,
     mux_video_three_audio,
@@ -380,3 +381,9 @@ def test_natural_slowdown_is_bounded_and_never_speeds_up() -> None:
     assert natural_slowdown_factor(3.8, 4.0) == 1.0
     assert natural_slowdown_factor(5.0, 4.0) == 1.0
     assert natural_slowdown_factor(0.0, 4.0) == 1.0
+
+
+def test_relative_dialogue_gains_uses_median_and_clamps_outliers():
+    assert relative_dialogue_gains([-24.0, -30.0, -36.0, None]) == [-4.0, 0.0, 4.0, 0.0]
+    assert relative_dialogue_gains([None, None]) == [0.0, 0.0]
+
