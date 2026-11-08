@@ -771,6 +771,7 @@ def plan_dub_timing(
     *,
     max_shift: float = 0.25,
     max_tempo: float = 1.08,
+    end_cap: float | None = None,
 ) -> tuple[list[float], list[float], list[str]]:
     """Resolve neighbouring voice overlaps without cutting samples.
 
@@ -808,6 +809,11 @@ def plan_dub_timing(
         remaining = overlap - earlier
 
         later = min(remaining, max_shift)
+        if end_cap is not None and i == len(starts) - 1:
+            # Do not create new audio overflow by pushing the final line
+            # beyond the original picture. Accept/report an overlap instead.
+            latest_safe_start = max(0.0, end_cap - durations[i])
+            later = min(later, max(0.0, latest_safe_start - positions[i]))
         positions[i] += later
         remaining -= later
 
@@ -856,7 +862,7 @@ def relative_dialogue_gains(levels: list[float | None], max_db: float = 4.0) -> 
     ]
 
 
-def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log: LogFn | None = None, *, normalize_segments: bool = False) -> None:
+def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log: LogFn | None = None, *, normalize_segments: bool = False, source_end: float | None = None) -> None:
     active = [s for s in segments if s.audio_path and Path(s.audio_path).exists()]
     if not active:
         raise MediaError("Není k dispozici žádný vygenerovaný zvuk.")
@@ -866,6 +872,7 @@ def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log:
     positions, factors, warnings = plan_dub_timing(
         [seg.start for seg in active],
         [wav_duration(seg.audio_path) for seg in active],
+        end_cap=source_end,
     )
     if log:
         for warning in warnings:
