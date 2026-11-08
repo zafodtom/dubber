@@ -484,8 +484,8 @@ class DubberPipeline:
                             if (not reuse_cached_only and self.adapt_czech_timing
                                     and self.ai is not None and not seg.locked_text):
                                 word_count = len(seg.czech_text.split())
-                                estimated = word_count / 2.8
-                                if word_count >= 4 and estimated > available * 1.3:
+                                estimated = word_count / 2.1
+                                if word_count >= 4 and estimated > available * 1.12:
                                     try:
                                         shorter = self.ai.retime_czech_segment(
                                             seg, actual_seconds=estimated,
@@ -564,9 +564,99 @@ class DubberPipeline:
                                     "Žádný výstup nebyl uříznut.",
                                     kind="runtime",
                                 )
+                            # Fit measured MOSS speech to the original timing. Rephrase
+                            # only when the user enabled adaptation; never truncate speech.
+                            if (not reuse_cached_only and self.adapt_czech_timing
+                                    and self.ai is not None and not seg.locked_text):
+                                for revision in range(2):
+                                    if duration <= available * 1.07:
+                                        break
+                                    self._check_cancel()
+                                    try:
+                                        candidate_text = self.ai.retime_czech_segment(
+                                            seg, actual_seconds=duration, target_seconds=available,
+                                        ).strip()
+                                    except Exception as exc:
+                                        self.log(f"MOSS [{seg.id}]: korekce textu selhala: {exc}")
+                                        break
+                                    if (not candidate_text or candidate_text == seg.czech_text
+                                            or len(candidate_text) >= len(seg.czech_text)):
+                                        self.log(f"MOSS [{seg.id}]: bez smysluplné kratší varianty.")
+                                        break
+                                    proposal = audio_dir / f"{seg.id}_fit{revision}.wav"
+                                    proposal_payload = {
+                                        "schema": 5, "provider": "moss", "model": speech.model_id,
+                                        "text": candidate_text,
+                                        "profile": speech.profile_identity(profile_name),
+                                        "language": "cs", "seed_variant": seg.seed_variant,
+                                    }
+                                    proposal_key = self.cache.key(proposal_payload)
+                                    proposal_restored = (
+                                        self.cache.restore(proposal_payload, proposal)
+                                        if self.cache_enabled and seg.id not in self.force_segment_ids
+                                        else None
+                                    )
+                                    if proposal_restored is None:
+                                        proposal_take = speech.synthesize(
+                                            candidate_text, proposal,
+                                            target_seconds=available, segment_id=seg.id,
+                                            voice_profile=profile_name,
+                                            seed_variant=seg.seed_variant,
+                                        )
+                                    else:
+                                        proposal_take = TTSTake(
+                                            provider_id="moss", model_id=speech.model_id,
+                                            device="cpu", cache_hit=True,
+                                        )
+                                    proposal_duration = wav_duration(proposal)
+                                    if (proposal_duration >= duration - 0.10
+                                            or proposal_duration > moss_max_duration(available)):
+                                        proposal.unlink(missing_ok=True)
+                                        self.log(
+                                            f"MOSS [{seg.id}]: kratší text nezlepšil délku "
+                                            f"({duration:.2f} → {proposal_duration:.2f} s)."
+                                        )
+                                        break
+                                    if self.cache_enabled and not proposal_take.cache_hit:
+                                        self.cache.store(proposal_payload, proposal, {
+                                            "provider_id": "moss", "model_id": speech.model_id,
+                                            "device": "cpu",
+                                            "generation_seconds": proposal_take.generation_seconds,
+                                        })
+                                    shutil.copy2(proposal, final_audio)
+                                    proposal.unlink(missing_ok=True)
+                                    self.log(
+                                        f"MOSS [{seg.id}]: opravena délka {duration:.2f} → "
+                                        f"{proposal_duration:.2f} s / okno {available:.2f} s."
+                                    )
+                                    seg.czech_text = candidate_text
+                                    duration = proposal_duration
+                                    cache_key = proposal_key
+                                    take = proposal_take
+
+                            tempo_applied = 1.0
+                            if duration > available * 1.03:
+                                tempo_applied = min(duration / available, self.max_tempo_factor)
+                                if tempo_applied > 1.001:
+                                    faster_audio = audio_dir / f"{seg.id}_tempo.wav"
+                                    change_tempo(final_audio, faster_audio, tempo_applied)
+                                    shutil.copy2(faster_audio, final_audio)
+                                    faster_audio.unlink(missing_ok=True)
+                                    duration = wav_duration(final_audio)
+                                    self.log(
+                                        f"MOSS [{seg.id}]: omezené finální tempo "
+                                        f"{tempo_applied:.3f}×; výsledek {duration:.2f}/{available:.2f} s."
+                                    )
+                            if duration > available * 1.07:
+                                seg.timing_warning = (
+                                    f"MOSS [{seg.id}]: replika stále přesahuje okno o "
+                                    f"{duration - available:.2f} s. "
+                                    "Zkontrolujte a případně zkraťte českou formulaci."
+                                )
+                                self.log("VAROVÁNÍ: " + seg.timing_warning)
                             seg.audio_path = str(final_audio)
                             seg.audio_duration = wav_duration(final_audio)
-                            seg.speed = 1.0
+                            seg.speed = tempo_applied
                             seg.tts_model_used = speech.model_id
                             seg.cache_key = cache_key
                             seg.cache_hit = bool(take.cache_hit)
@@ -962,10 +1052,23 @@ class DubberPipeline:
         # Check overflow before mixing/encoding. Keep every WAV and the
         # project intact so an overlong ending can be repaired from cache.
         ordered_active = sorted(active, key=lambda s: (s.start, s.id))
-        positions, tempo, _ = plan_dub_timing(
+        positions, tempo, collision_messages = plan_dub_timing(
             [seg.start for seg in ordered_active],
             [wav_duration(seg.audio_path) for seg in ordered_active],
         )
+        unresolved_collisions = [message for message in collision_messages if message.startswith("POZOR")]
+        overflow_segments = [
+            seg for seg in ordered_active
+            if seg.audio_duration > (seg.end - seg.start) * 1.07
+        ]
+        if unresolved_collisions or overflow_segments:
+            self.log(
+                f"VAROVÁNÍ – KVALITA ČASOVÁNÍ: {len(unresolved_collisions)} "
+                f"nevyřešených kolizí, {len(overflow_segments)} příliš dlouhých replik. "
+                "Render může doběhnout, ale synchronizace vyžaduje kontrolu."
+            )
+        else:
+            self.log("KVALITA ČASOVÁNÍ: bez nevyřešených kolizí a výrazných přesahů.")
         latest_end = max(
             pos + wav_duration(seg.audio_path) / factor
             for pos, seg, factor in zip(positions, ordered_active, tempo)
@@ -986,7 +1089,7 @@ class DubberPipeline:
         self.log("Skládám českou zvukovou stopu…")
         raw_dub_track = work / "dub_unmatched.wav"
         dub_track = artifact_dir / f"{stem}_CZ_dubbing.wav"
-        build_dub_track(active, raw_dub_track, log=self.log)
+        build_dub_track(active, raw_dub_track, log=self.log, normalize_segments=self.tts_provider == "moss")
 
         loudness_metrics: dict[str, float] = {}
         if self.loudness_match:
@@ -1019,6 +1122,11 @@ class DubberPipeline:
         mux_video_three_audio(video, dub_track, mixed_wav, final_video, log=self.log)
 
         result: dict[str, str] = {"video": str(final_video)}
+        if unresolved_collisions or overflow_segments:
+            result["timing_quality"] = (
+                f"VAROVÁNÍ: {len(unresolved_collisions)} kolizí, "
+                f"{len(overflow_segments)} příliš dlouhých replik"
+            )
         if save_support_files:
             result.update({
                 "audio": str(dub_track),
