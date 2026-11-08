@@ -152,3 +152,12 @@ def test_imported_scenario_can_render_without_translation(tmp_path, monkeypatch)
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+def test_file_row_places_browse_button_before_textbox():
+    from dubber.gui import FileRow
+    app = QApplication.instance() or QApplication([])
+    row = FileRow("file", "Text (*.txt)")
+    assert row.layout().itemAt(0).widget().text() == "…"
+    assert row.layout().itemAt(1).widget() is row.edit
+
