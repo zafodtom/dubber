@@ -51,3 +51,22 @@ def test_repair_does_not_change_text_when_ai_returns_longer_variant():
     seg = _segment("000", 0, 1, "Krátký text.", 4)
     assert pipe.repair_moss_timing([seg]) == {"changed": 0, "unresolved": 1}
     assert seg.audio_duration == 4
+
+
+def test_moss_repair_plan_avoids_unnecessary_cpu_generations():
+    pipe = object.__new__(DubberPipeline)
+    pipe.adapt_czech_timing = True
+    pipe.ai = object()
+    pipe.max_tempo_factor = 1.2
+
+    # Bounded tempo is enough: do not request another MOSS sample.
+    assert pipe._moss_repair_plan(3.2, 3.0, 4, 20)[0] == 0
+    # Very short, non-final lines use bounded tempo and a warning, not retries.
+    assert pipe._moss_repair_plan(2.0, 0.9, 4, 20)[0] == 0
+    # The last two lines receive a stricter timing target and retry budget.
+    attempts, target = pipe._moss_repair_plan(1.4, 0.9, 19, 20)
+    assert attempts == 2
+    assert abs(target - 0.702) < 0.0001
+    # Longer dialogue uses one correction unless it is badly overlong.
+    assert pipe._moss_repair_plan(4.2, 3.0, 7, 20)[0] == 1
+    assert pipe._moss_repair_plan(6.0, 3.0, 7, 20)[0] == 2
