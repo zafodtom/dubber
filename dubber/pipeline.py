@@ -358,6 +358,24 @@ class DubberPipeline:
             index += 1
         return candidate
 
+    def _moss_repair_plan(self, duration: float, available: float, index: int, total: int) -> tuple[int, float]:
+        """Choose low-cost text corrections after a measured MOSS take.
+
+        Very short standalone clips are poor candidates for repeated costly
+        synthesis. The final two clips get a tighter duration target because
+        any remaining overflow can invalidate the whole video.
+        """
+        if not self.adapt_czech_timing or self.ai is None:
+            return 0, available
+        tail = index >= total - 2
+        if duration <= available * self.max_tempo_factor * 1.025:
+            return 0, available
+        if available < 1.35 and not tail:
+            return 0, available
+        retries = 2 if tail or duration > available * 1.65 else 1
+        target = available * (0.78 if tail else 0.94)
+        return retries, target
+
     def repair_moss_timing(self, segments: list[DubbingSegment]) -> dict[str, int]:
         """Propose concise Czech lines using measured cached speech durations.
 
@@ -485,7 +503,7 @@ class DubberPipeline:
                                     and self.ai is not None and not seg.locked_text):
                                 word_count = len(seg.czech_text.split())
                                 estimated = word_count / 2.1
-                                if word_count >= 4 and estimated > available * 1.12:
+                                if word_count >= 5 and estimated > available * self.max_tempo_factor * 1.18:
                                     try:
                                         shorter = self.ai.retime_czech_segment(
                                             seg, actual_seconds=estimated,
@@ -568,13 +586,16 @@ class DubberPipeline:
                             # only when the user enabled adaptation; never truncate speech.
                             if (not reuse_cached_only and self.adapt_czech_timing
                                     and self.ai is not None and not seg.locked_text):
-                                for revision in range(2):
-                                    if duration <= available * 1.07:
+                                retry_budget, text_target = self._moss_repair_plan(
+                                    duration, available, i, total,
+                                )
+                                for revision in range(retry_budget):
+                                    if duration <= available * self.max_tempo_factor * 1.025:
                                         break
                                     self._check_cancel()
                                     try:
                                         candidate_text = self.ai.retime_czech_segment(
-                                            seg, actual_seconds=duration, target_seconds=available,
+                                            seg, actual_seconds=duration, target_seconds=text_target,
                                         ).strip()
                                     except Exception as exc:
                                         self.log(f"MOSS [{seg.id}]: korekce textu selhala: {exc}")
@@ -1052,9 +1073,11 @@ class DubberPipeline:
         # Check overflow before mixing/encoding. Keep every WAV and the
         # project intact so an overlong ending can be repaired from cache.
         ordered_active = sorted(active, key=lambda s: (s.start, s.id))
+        original_end = source_video_duration(video)
         positions, tempo, collision_messages = plan_dub_timing(
             [seg.start for seg in ordered_active],
             [wav_duration(seg.audio_path) for seg in ordered_active],
+            end_cap=original_end,
         )
         unresolved_collisions = [message for message in collision_messages if message.startswith("POZOR")]
         overflow_segments = [
@@ -1073,7 +1096,6 @@ class DubberPipeline:
             pos + wav_duration(seg.audio_path) / factor
             for pos, seg, factor in zip(positions, ordered_active, tempo)
         )
-        original_end = source_video_duration(video)
         if latest_end > original_end + 0.12:
             self._save_project(path=out_dir / f"{stem}_dubbing_project.json",
                                video=video, voice_instruction=voice_instruction,
@@ -1089,7 +1111,7 @@ class DubberPipeline:
         self.log("Skládám českou zvukovou stopu…")
         raw_dub_track = work / "dub_unmatched.wav"
         dub_track = artifact_dir / f"{stem}_CZ_dubbing.wav"
-        build_dub_track(active, raw_dub_track, log=self.log, normalize_segments=self.tts_provider == "moss")
+        build_dub_track(active, raw_dub_track, log=self.log, normalize_segments=self.tts_provider == "moss", source_end=original_end)
 
         loudness_metrics: dict[str, float] = {}
         if self.loudness_match:
