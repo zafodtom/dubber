@@ -6,6 +6,7 @@ import queue
 import re
 import struct
 import shutil
+import statistics
 import subprocess
 import tempfile
 import threading
@@ -835,7 +836,27 @@ def plan_dub_timing(
     return positions, factors, warnings
 
 
-def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log: LogFn | None = None) -> None:
+def _clip_mean_volume_db(path: str | Path) -> float | None:
+    """Measure an individual spoken take; avoid changing cached audio."""
+    _, stderr = _capture(["-i", str(path), "-af", "volumedetect", "-f", "null", "-"])
+    match = re.search(r"mean_volume:\\s*(-?[\\d.]+) dB", stderr)
+    return float(match.group(1)) if match else None
+
+
+def relative_dialogue_gains(levels: list[float | None], max_db: float = 4.0) -> list[float]:
+    """Conservative per-take correction around the batch median."""
+    valid = [value for value in levels if value is not None and math.isfinite(value)]
+    if not valid:
+        return [0.0] * len(levels)
+    reference = statistics.median(valid)
+    return [
+        max(-max_db, min(max_db, reference - level))
+        if level is not None and math.isfinite(level) else 0.0
+        for level in levels
+    ]
+
+
+def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log: LogFn | None = None, *, normalize_segments: bool = False) -> None:
     active = [s for s in segments if s.audio_path and Path(s.audio_path).exists()]
     if not active:
         raise MediaError("Není k dispozici žádný vygenerovaný zvuk.")
@@ -850,6 +871,19 @@ def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log:
         for warning in warnings:
             log("Časová kolize dabingu: " + warning)
 
+    gains = [0.0] * len(active)
+    if normalize_segments:
+        measured: list[float | None] = []
+        for seg in active:
+            try:
+                measured.append(_clip_mean_volume_db(seg.audio_path))
+            except (MediaError, OSError):
+                measured.append(None)
+        gains = relative_dialogue_gains(measured)
+        if log:
+            adjusted = sum(abs(gain) > 0.25 for gain in gains)
+            log(f"MOSS: vyrovnání hlasitosti jednotlivých replik – upraveno {adjusted}/{len(active)}, limit ±4 dB.")
+
     args: list[str] = []
     filters: list[str] = []
     labels: list[str] = []
@@ -858,7 +892,8 @@ def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log:
         delay_ms = max(0, int(round(position * 1000)))
         label = f"a{i}"
         tempo_filter = f"atempo={factor:.8f}," if factor > 1.00001 else ""
-        filters.append(f"[{i}:a]{tempo_filter}adelay={delay_ms}:all=1[{label}]")
+        gain_filter = f"volume={gains[i]:.4f}dB," if abs(gains[i]) > 0.01 else ""
+        filters.append(f"[{i}:a]{tempo_filter}{gain_filter}adelay={delay_ms}:all=1[{label}]")
         labels.append(f"[{label}]")
 
     filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0[dub]")
