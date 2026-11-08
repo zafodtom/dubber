@@ -63,3 +63,14 @@ def test_runaway_clip_never_cascades_into_minutes_of_drift():
     assert all(abs(p - start) <= 0.25 for p, start in zip(pos, original))
     assert all(1.0 <= speed <= 1.08 for speed in speeds)
     assert any("nevyřešený překryv" in warning for warning in warnings)
+
+
+def test_final_voice_is_not_shifted_beyond_original_video_end():
+    starts = [10.0, 12.0]
+    durations = [3.0, 1.0]
+    unrestricted, _, _ = plan_dub_timing(starts, durations)
+    capped, _, warnings = plan_dub_timing(starts, durations, end_cap=13.0)
+    assert unrestricted[-1] > 12.0
+    assert capped[-1] == 12.0
+    assert capped[-1] + durations[-1] <= 13.0
+    assert any("nevyřešený překryv" in warning for warning in warnings)
