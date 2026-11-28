@@ -70,8 +70,16 @@ def export_job(path, segments, session, cache, available_seconds):
                 if not seg.czech_text.strip() or not math.isfinite(available):
                     raise ValueError(f"Neplatná replika {seg.id}")
                 payload = payload_for(seg, session, available)
-                if (cache_valid(cache, local_payload(seg, session), available)
-                        or cache_valid(cache, payload, available)):
+                # Prefer duration-controlled cloud audio. Preserve explicit
+                # local seed corrections; otherwise reuse local audio only
+                # when it already fits the subtitle window within tolerance.
+                local_wav, _ = cache.paths(local_payload(seg, session))
+                local_fits = False
+                if valid_wav(local_wav, available):
+                    with wave.open(str(local_wav), "rb") as w:
+                        local_fits = (bool(seg.seed_variant)
+                                      or w.getnframes() / w.getframerate() <= available * 1.07)
+                if local_fits or cache_valid(cache, payload, available):
                     skipped += 1
                     continue
                 profile = session._profile(seg.voice_profile)
