@@ -120,6 +120,7 @@ def _run_live(
     try:
         proc = subprocess.Popen(
             cmd,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
