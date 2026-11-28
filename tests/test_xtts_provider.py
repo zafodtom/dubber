@@ -862,9 +862,10 @@ def test_render_uses_source_video_duration_as_timing_end_cap(tmp_path, monkeypat
     captured = {}
     original_plan = pipeline_module.plan_dub_timing
 
-    def capture_plan(starts, durations, *, end_cap=None):
+    def capture_plan(starts, durations, *, end_cap=None, max_tempo=1.08):
         captured["end_cap"] = end_cap
-        return original_plan(starts, durations, end_cap=end_cap)
+        captured["max_tempo"] = max_tempo
+        return original_plan(starts, durations, end_cap=end_cap, max_tempo=max_tempo)
 
     monkeypatch.setattr(pipeline_module, "source_video_duration", lambda video: 12.5)
     monkeypatch.setattr(pipeline_module, "plan_dub_timing", capture_plan)
@@ -886,3 +887,4 @@ def test_render_uses_source_video_duration_as_timing_end_cap(tmp_path, monkeypat
     )
 
     assert captured["end_cap"] == pytest.approx(12.5)
+    assert captured["max_tempo"] == pytest.approx(1.08)
