@@ -27,7 +27,7 @@ from . import __version__
 from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
 from .project_layout import discover_project
-from .guided_project import save_checkpoint, load_checkpoint, prepare_reading, publish_outputs, READING, ORIGINAL
+from .guided_project import save_checkpoint, load_checkpoint, prepare_reading, publish_outputs, input_identity, READING, ORIGINAL
 from .voice_clip import VoiceClipDialog, extract_voice_clip
 from .pipeline import DubberPipeline
 from .tts_provider import GenerationCancelled
@@ -296,6 +296,7 @@ class MainWindow(QMainWindow):
         self._guided_action = None
         self._guide_ready = False
         self._guide_export_after_prepare = False
+        self._guide_input_snapshot = None
         self._build_ui()
         self._load_settings()
         self._refresh_profiles()
@@ -782,6 +783,7 @@ class MainWindow(QMainWindow):
             return
         self.tabs.setCurrentWidget(self.guide_tab)
         self._guide_ready = False
+        self._guide_input_snapshot = None
         try:
             state = load_checkpoint(self._params())
             if state:
@@ -791,6 +793,7 @@ class MainWindow(QMainWindow):
                     self.xtts_profile.setCurrentIndex(idx)
                 self._imported_scenario = True
                 self._guide_ready = all((Path(self.output.text()) / name).is_file() for name in (READING, ORIGINAL))
+                self._guide_input_snapshot = state["inputs"]
                 self.guide_status.setText("Rozpracovaný scénář obnoven. Pokračujte exportem nebo importem.")
             else:
                 self.guide_status.setText("Nový projekt – vyberte hlas a připravte zakázku.")
@@ -870,6 +873,8 @@ class MainWindow(QMainWindow):
 
     def _guide_export(self):
         p = self._guide_params()
+        if not self._guide_ready or self._guide_input_snapshot != input_identity(p):
+            raise ValueError("Vstupy se změnily. Připravte scénář znovu.")
         out = Path(p["output_dir"])
         save_checkpoint(p, self._table_to_segments())
         summary = export_job(out / "dub_job.dubjob", *self._cloud_context())
@@ -883,6 +888,8 @@ class MainWindow(QMainWindow):
     def _guide_import(self):
         try:
             p = self._guide_params()
+            if not self._guide_ready or self._guide_input_snapshot != input_identity(p):
+                raise ValueError("Vstupy se změnily nebo chybí scénář. Připravte zakázku znovu.")
             out = Path(p["output_dir"])
             job = out / "dub_job.dubjob"
             if not job.is_file():
@@ -907,7 +914,7 @@ class MainWindow(QMainWindow):
     def _guide_finish(self):
         try:
             p = self._guide_params()
-            if not self.segments or not self._guide_ready:
+            if not self.segments or not self._guide_ready or self._guide_input_snapshot != input_identity(p):
                 raise ValueError("Nejdřív připravte scénář a čtenářské titulky.")
             if not self._validate_params(p, "rebuild"):
                 return
@@ -921,7 +928,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, str(exc))
 
     def _open_project_folder(self) -> None:
-        if self.thread and self.thread.isRunning() or self.queue_active:
+        if (self.thread and self.thread.isRunning()) or self.queue_active:
             return
         start = str(Path(self.output.text()).parent) if self.output.text() else ""
         folder = QFileDialog.getExistingDirectory(self, "Vyberte projekt nebo Input", start)
@@ -943,6 +950,7 @@ class MainWindow(QMainWindow):
             getattr(self, key).setText(str(project.files[key]) if key in project.files else "")
         self.output.setText(str(project.output_dir))
         self._guide_ready = False
+        self._guide_input_snapshot = None
         self._fill_table([])
         self._imported_scenario = False
         self._log(f"Projekt: {project.root}")
@@ -1717,6 +1725,7 @@ class MainWindow(QMainWindow):
             self._log(f"Scénář připraven: {len(self.segments)} segmentů.")
             if self._guided_action == "prepare":
                 self._guide_ready = True
+                self._guide_input_snapshot = input_identity(self.worker.params)
                 self._guide_export_after_prepare = True
         else:
             self._log(f"Fronta: scénář připraven ({len(list(segments))} segmentů).")
@@ -1877,6 +1886,8 @@ class MainWindow(QMainWindow):
             self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
         ):
             w.setEnabled(not busy)
+        for field in (self.video, self.en_srt, self.en_vtt, self.cz_srt, self.tr_en, self.tr_cz, self.output, self.xtts_profile, self.tts_provider, self.table, self.load_scenario_btn):
+            field.setEnabled(not busy)
         self.cancel_btn.setEnabled(busy)
         if hasattr(self, "queue_start_btn"):
             self.queue_add_btn.setEnabled(not busy and not self.queue_active)
