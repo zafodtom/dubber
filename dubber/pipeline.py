@@ -551,10 +551,11 @@ class DubberPipeline:
                                     if self.cache_enabled and seg.id not in self.force_segment_ids
                                     else None
                                 )
-                                if restored is None and reuse_cached_only and attempt == 0:
+                                if reuse_cached_only and attempt == 0 and not seg.seed_variant:
                                     cloud_payload = cloud_payload_for(seg, speech, available)
-                                    restored = self.cache.restore(cloud_payload, final_audio)
-                                    if restored is not None:
+                                    cloud_meta = self.cache.restore(cloud_payload, final_audio)
+                                    if cloud_meta is not None:
+                                        restored = cloud_meta
                                         cache_key = self.cache.key(cloud_payload)
                                         self.log(f"MOSS [{seg.id}]: Kaggle cache HIT")
                                 if restored is None:
