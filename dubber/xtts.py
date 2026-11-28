@@ -73,6 +73,7 @@ def prepare_reference_wav(source: str | Path, destination: str | Path) -> float:
             str(dst),
         ],
         capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         text=True,
         encoding="utf-8",
         errors="replace",
