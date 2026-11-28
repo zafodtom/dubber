@@ -142,6 +142,31 @@ Segments to rewrite:
                 s.delivery = str(item.get("delivery") or "").strip()
         return segments
 
+    def translate_reading_subtitles(self, cues, log=None):
+        """Independent subtitle translation; never reuse shortened speech text."""
+        log = log or (lambda _: None)
+        translated = []
+        for offset in range(0, len(cues), 16):
+            batch = cues[offset:offset+16]
+            rows = [{"id": str(offset+i), "text": c.text,
+                     "seconds": round(c.end-c.start, 3)} for i,c in enumerate(batch)]
+            context = [c.text for c in cues[max(0,offset-2):offset+18]]
+            prompt = (
+                "Translate the following English subtitles into natural written Czech for reading, "
+                "not for speech synthesis. Preserve meaning, register and continuity. "
+                "Aim for 17 characters per second where possible without losing meaning. "
+                "Return JSON object with segments containing id and text; exactly one nonempty "
+                "translation for every input id, no commentary. Context is only context.\n"
+                + json.dumps({"context":context,"subtitles":rows}, ensure_ascii=False))
+            log(f"Čtenářské titulky: dávka {offset//16+1}/{(len(cues)+15)//16}")
+            result = self._json(self.client.responses.create(model=self.text_model, input=prompt).output_text)
+            items = result.get("segments", [])
+            by_id = {str(item["id"]): str(item["text"]).strip() for item in items}
+            if len(items) != len(rows) or set(by_id) != {row["id"] for row in rows} or not all(by_id.values()):
+                raise ValueError("Neúplný překlad čtenářských titulků.")
+            translated.extend(by_id[row["id"]] for row in rows)
+        return translated
+
     def direct_segments(
         self,
         segments: list[DubbingSegment],
