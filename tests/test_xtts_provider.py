@@ -56,7 +56,7 @@ def _patch_media(monkeypatch) -> None:
     monkeypatch.setattr(
         pipeline_module,
         "build_dub_track",
-        lambda segments, output, log=None: _write_wav(Path(output), 1.0),
+        lambda segments, output, log=None, **kwargs: _write_wav(Path(output), 1.0),
     )
     monkeypatch.setattr(
         pipeline_module,
