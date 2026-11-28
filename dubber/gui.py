@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
+from .project_layout import discover_project
 from .pipeline import DubberPipeline
 from .tts_provider import GenerationCancelled
 from .moss import MossSession
@@ -343,6 +344,9 @@ class MainWindow(QMainWindow):
         self.tr_en = FileRow("file", "Transcript (*.docx *.txt);;Všechny soubory (*)", optional=True)
         self.tr_cz = FileRow("file", "Transcript (*.docx *.txt);;Všechny soubory (*)", optional=True)
         self.output = FileRow("dir", "", optional=False)
+        self.project_open_btn = QPushButton("Otevřít projektovou složku…")
+        self.project_open_btn.clicked.connect(self._open_project_folder)
+        form.addRow("Projekt", self.project_open_btn)
         form.addRow("Video *", self.video)
         form.addRow("České SRT (preferované)", self.cz_srt)
         form.addRow("Descript EN VTT (přesnější časování)", self.en_vtt)
@@ -673,6 +677,40 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.progress)
         self.status = QLabel("Připraveno.")
         outer.addWidget(self.status)
+
+    def _open_project_folder(self) -> None:
+        if self.thread and self.thread.isRunning() or self.queue_active:
+            return
+        start = str(Path(self.output.text()).parent) if self.output.text() else ""
+        folder = QFileDialog.getExistingDirectory(self, "Vyberte projekt nebo Input", start)
+        if folder:
+            self._apply_project_folder(folder)
+
+    def _apply_project_folder(self, folder: str) -> bool:
+        try:
+            project = discover_project(folder)
+            if self.segments and QMessageBox.question(
+                self, APP_NAME, "Načtením projektu se vymaže aktuální scénář z okna. Pokračovat?"
+            ) != QMessageBox.StandardButton.Yes:
+                return False
+            project.output_dir.mkdir(parents=True, exist_ok=True)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return False
+        for key in ("video", "en_srt", "en_vtt", "cz_srt", "tr_en", "tr_cz"):
+            getattr(self, key).setText(str(project.files[key]) if key in project.files else "")
+        self.output.setText(str(project.output_dir))
+        self._fill_table([])
+        self._imported_scenario = False
+        self._log(f"Projekt: {project.root}")
+        if project.ambiguous:
+            details = "\n".join(f"{key}: " + ", ".join(p.name for p in paths)
+                                for key, paths in project.ambiguous.items())
+            QMessageBox.warning(self, APP_NAME, "Více možných podkladů; vyberte ručně:\n" + details)
+        if "video" not in project.files and "video" not in project.ambiguous:
+            QMessageBox.warning(self, APP_NAME, "Ve složce Input nebylo nalezeno video.")
+        self.tabs.setCurrentIndex(0)
+        return True
 
     def _load_settings(self) -> None:
         try:
@@ -1204,7 +1242,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_NAME, "Nejdřív připravte český scénář.")
             return
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Uložit český scénář", "", "Dubber scénář (*.json)"
+            self, "Uložit český scénář", str(Path(self.output.text() or ".") / "scenario.json"), "Dubber scénář (*.json)"
         )
         if not filename:
             return
@@ -1216,7 +1254,7 @@ class MainWindow(QMainWindow):
 
     def _load_scenario(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Načíst český scénář nebo projekt", "", "Dubber JSON (*.json)"
+            self, "Načíst český scénář nebo projekt", self.output.text(), "Dubber JSON (*.json)"
         )
         if not filename:
             return
@@ -1268,7 +1306,7 @@ class MainWindow(QMainWindow):
         try:
             context = self._cloud_context()
             path, _ = QFileDialog.getSaveFileName(
-                self, "Export Kaggle zakázky", "dub_job.dubjob", "DUBBER zakázka (*.dubjob)")
+                self, "Export Kaggle zakázky", str(Path(self.output.text() or ".") / "dub_job.dubjob"), "DUBBER zakázka (*.dubjob)")
             if not path:
                 return
             if not path.lower().endswith(".dubjob"):
@@ -1288,7 +1326,7 @@ class MainWindow(QMainWindow):
         try:
             context = self._cloud_context()
             job, _ = QFileDialog.getOpenFileName(
-                self, "Vyberte původní zakázku", "", "DUBBER zakázka (*.dubjob *.zip)")
+                self, "Vyberte původní zakázku", str(Path(self.output.text() or ".") / "dub_job.dubjob"), "DUBBER zakázka (*.dubjob *.zip)")
             if not job:
                 return
             result, _ = QFileDialog.getOpenFileName(
@@ -1573,7 +1611,7 @@ class MainWindow(QMainWindow):
     def _set_busy(self, busy: bool) -> None:
         for w in (
             self.prepare_btn, self.render_btn, self.rebuild_btn, self.repair_btn, self.full_btn, self.regen_btn,
-            self.cloud_export_btn, self.cloud_import_btn,
+            self.cloud_export_btn, self.cloud_import_btn, self.project_open_btn,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
             self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
         ):
