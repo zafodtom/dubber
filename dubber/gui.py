@@ -59,6 +59,8 @@ class Worker(QObject):
     log = Signal(str)
     progress = Signal(int)
     prepared = Signal(object, str)
+    job_ready = Signal(object)
+    reading_progress = Signal(str)
     segments_updated = Signal(object)
     finished = Signal(object)
     failed = Signal(str)
@@ -85,6 +87,12 @@ class Worker(QObject):
     def cancel(self) -> None:
         self.cancel_event.set()
         self.log.emit("Požadavek na přerušení přijat; dokončené segmenty zůstanou v cache.")
+
+    def _reading_log(self, text):
+        if self.cancel_event.is_set():
+            raise GenerationCancelled("Překlad titulků přerušen.")
+        self.log.emit(text)
+        self.reading_progress.emit(text)
 
     @Slot()
     def run(self) -> None:
@@ -169,6 +177,11 @@ class Worker(QObject):
                 progress=self.progress.emit,
             )
 
+            if self.mode == "reading":
+                prepare_reading(p, pipe.ai, self._reading_log)
+                self.finished.emit({"utility": "reading_ready"})
+                return
+
             if self.mode in {"prepare", "full"}:
                 segments, instruction = pipe.prepare(
                     p["en_srt"],
@@ -179,9 +192,21 @@ class Worker(QObject):
                 )
                 if self.mode == "prepare":
                     if p.get("guided"):
-                        prepare_reading(p, pipe.ai, self.log.emit)
                         save_checkpoint(p, [asdict(s) for s in segments])
-                    self.prepared.emit([asdict(s) for s in segments], instruction)
+                        out = Path(p["output_dir"])
+                        # New input identity invalidates prior reading subtitles.
+                        for name in (READING, ORIGINAL):
+                            (out / name).unlink(missing_ok=True)
+                        session = MossSession(profiles=XttsProfileStore().available(),
+                                              default_profile=p["xtts_profile"])
+                        summary = export_job(out / "dub_job.dubjob", segments, session,
+                                             TTSCache(), DubberPipeline._available_seconds)
+                        self.prepared.emit([asdict(s) for s in segments], instruction)
+                        self.job_ready.emit(summary)
+                        prepare_reading(p, pipe.ai, self._reading_log)
+                        self.finished.emit({"utility": "reading_ready"})
+                    else:
+                        self.prepared.emit([asdict(s) for s in segments], instruction)
                     return
                 limit = int(p.get("segment_limit") or 0)
                 if limit > 0:
@@ -297,6 +322,8 @@ class MainWindow(QMainWindow):
         self._guide_ready = False
         self._guide_export_after_prepare = False
         self._guide_input_snapshot = None
+        self._guide_reading_ready = False
+        self._guide_cloud_ready = False
         self._build_ui()
         self._load_settings()
         self._refresh_profiles()
@@ -740,6 +767,12 @@ class MainWindow(QMainWindow):
         self.guide_finish_btn = QPushButton("4. Dokončit pouze z cache")
         self.guide_finish_btn.clicked.connect(self._guide_finish)
         lay.addWidget(self.guide_finish_btn)
+        self.guide_reading_status = QLabel("Čtenářské titulky: nepřipraveny")
+        self.guide_reading_status.setWordWrap(True)
+        lay.addWidget(self.guide_reading_status)
+        self.guide_cloud_status = QLabel("Kaggle: čeká na zakázku")
+        self.guide_cloud_status.setWordWrap(True)
+        lay.addWidget(self.guide_cloud_status)
         self.guide_status = QLabel("")
         self.guide_status.setWordWrap(True)
         lay.addWidget(self.guide_status)
@@ -792,7 +825,9 @@ class MainWindow(QMainWindow):
                 if idx >= 0:
                     self.xtts_profile.setCurrentIndex(idx)
                 self._imported_scenario = True
-                self._guide_ready = all((Path(self.output.text()) / name).is_file() for name in (READING, ORIGINAL))
+                self._guide_ready = True
+                self._guide_reading_ready = all((Path(self.output.text()) / name).is_file() for name in (READING, ORIGINAL))
+                self.guide_reading_status.setText("Čtenářské titulky: " + ("hotovo" if self._guide_reading_ready else "nepřipraveny"))
                 self._guide_input_snapshot = state["inputs"]
                 self.guide_status.setText("Rozpracovaný scénář obnoven. Pokračujte exportem nebo importem.")
             else:
@@ -865,6 +900,10 @@ class MainWindow(QMainWindow):
                 self._guide_export()
                 return
             self._guide_ready = False
+            self._guide_reading_ready = False
+            self._guide_cloud_ready = False
+            self.guide_reading_status.setText("Čtenářské titulky: čekají na scénář")
+            self.guide_cloud_status.setText("Kaggle: připravuji scénář")
             self._guide_export_after_prepare = False
             self._guided_action = "prepare"
             self._start_worker("prepare", p)
@@ -879,11 +918,39 @@ class MainWindow(QMainWindow):
         save_checkpoint(p, self._table_to_segments())
         summary = export_job(out / "dub_job.dubjob", *self._cloud_context())
         self._log(f"Kaggle: exportováno {summary['exported']}, v cache {summary['skipped']}.")
-        if summary["exported"]:
-            self.guide_status.setText(f"Připraveno {summary['exported']} replik. Aktualizujte stálý Kaggle dataset a spusťte notebook.")
-        else:
-            self.guide_status.setText("Všechny repliky jsou v cache.")
+        self._on_job_ready(summary)
+        if not self._guide_reading_ready:
+            self._guided_action = "reading"
+            self._start_worker("reading", p)
+        elif self._guide_cloud_ready:
             self._guide_finish()
+
+    @Slot(object)
+    def _on_job_ready(self, summary):
+        self._guide_cloud_ready = not bool(summary["exported"])
+        if summary["exported"]:
+            self.guide_cloud_status.setText(f"Kaggle: {summary['exported']} replik připraveno – čeká na import.")
+            self.guide_status.setText("Zakázka je připravena. Nahrajte dub_job.dubjob do Kaggle.")
+            self.tabs.setCurrentWidget(self.guide_tab)
+            # Non-modal notification: translation continues in the worker.
+            self._job_notice = QMessageBox(QMessageBox.Icon.Information, APP_NAME,
+                "Kaggle zakázka je připravena. Můžete ji nahrát; překlad titulků probíhá nezávisle.",
+                QMessageBox.StandardButton.Ok, self)
+            self._job_notice.setModal(False)
+            self._job_notice.show()
+        else:
+            self.guide_cloud_status.setText("Kaggle: všechny repliky jsou v cache.")
+        if not self._guide_reading_ready:
+            self.guide_reading_status.setText("Čtenářské titulky: překládám…")
+            self.progress.setRange(0, 0)
+
+    @Slot(str)
+    def _on_reading_progress(self, text):
+        self.guide_reading_status.setText(text)
+        match = re.search(r"dávka (\d+)/(\d+)", text)
+        if match:
+            self.progress.setRange(0, int(match.group(2)))
+            self.progress.setValue(max(0, int(match.group(1))-1))
 
     def _guide_import(self):
         try:
@@ -916,6 +983,11 @@ class MainWindow(QMainWindow):
             p = self._guide_params()
             if not self.segments or not self._guide_ready or self._guide_input_snapshot != input_identity(p):
                 raise ValueError("Nejdřív připravte scénář a čtenářské titulky.")
+            if not self._guide_reading_ready:
+                self._guide_cloud_ready = True
+                self._guided_action = "reading"
+                self._start_worker("reading", p)
+                return
             if not self._validate_params(p, "rebuild"):
                 return
             state = load_checkpoint(p)
@@ -951,6 +1023,10 @@ class MainWindow(QMainWindow):
         self.output.setText(str(project.output_dir))
         self._guide_ready = False
         self._guide_input_snapshot = None
+        self._guide_reading_ready = False
+        self._guide_cloud_ready = False
+        self.guide_reading_status.setText("Čtenářské titulky: nepřipraveny")
+        self.guide_cloud_status.setText("Kaggle: čeká na zakázku")
         self._fill_table([])
         self._imported_scenario = False
         self._log(f"Projekt: {project.root}")
@@ -1703,6 +1779,8 @@ class MainWindow(QMainWindow):
         self.worker.log.connect(self._log)
         self.worker.progress.connect(self.progress.setValue)
         self.worker.prepared.connect(self._on_prepared)
+        self.worker.job_ready.connect(self._on_job_ready)
+        self.worker.reading_progress.connect(self._on_reading_progress)
         self.worker.segments_updated.connect(self._on_segments_updated)
         self.worker.finished.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
@@ -1726,7 +1804,7 @@ class MainWindow(QMainWindow):
             if self._guided_action == "prepare":
                 self._guide_ready = True
                 self._guide_input_snapshot = input_identity(self.worker.params)
-                self._guide_export_after_prepare = True
+                self._guide_export_after_prepare = False
         else:
             self._log(f"Fronta: scénář připraven ({len(list(segments))} segmentů).")
 
@@ -1739,6 +1817,12 @@ class MainWindow(QMainWindow):
     def _on_finished(self, result: object) -> None:
         files = dict(result)
         utility = files.get("utility")
+        if utility == "reading_ready":
+            self._guide_reading_ready = True
+            self.guide_reading_status.setText("Čtenářské titulky: hotovo")
+            self.progress.setRange(0, 100)
+            self.progress.setValue(100)
+            return
         if utility in {"xtts_status", "xtts_install"}:
             self.xtts_status.setText(f"{files.get('state', '')} — {files.get('message', '')}")
             self._log(f"XTTS: {files.get('message', '')}")
@@ -1804,6 +1888,8 @@ class MainWindow(QMainWindow):
             self._xtts_error_active = True
             self.xtts_status.setText("chyba — podrobnosti v logu")
         self._log(detail)
+        if self._guided_action in {"prepare", "reading"}:
+            self.guide_reading_status.setText("Čtenářské titulky: příprava nedokončena")
         if self.queue_current_index is not None:
             idx = self.queue_current_index
             if 0 <= idx < len(self.queue_jobs):
@@ -1869,12 +1955,15 @@ class MainWindow(QMainWindow):
         self._queue_refresh_table()
         if guided_action:
             self.tabs.setCurrentWidget(self.guide_tab)
-            if guided_action == "prepare" and self._guide_export_after_prepare:
-                self._guide_export_after_prepare = False
-                try:
-                    self._guide_export()
-                except Exception as exc:
-                    QMessageBox.warning(self, APP_NAME, str(exc))
+            if guided_action in {"prepare", "reading"}:
+                if self._guide_reading_ready and self._guide_cloud_ready:
+                    QTimer.singleShot(0, self._guide_finish)
+                elif self._guide_reading_ready:
+                    self.guide_status.setText("Čtenářské titulky hotové. Čekám na výsledek Kaggle.")
+                    self.progress.setValue(100)
+                else:
+                    self.guide_reading_status.setText("Čtenářské titulky: nedokončeno; lze pokračovat přípravou.")
+                    self.progress.setValue(0)
 
     def _set_busy(self, busy: bool) -> None:
         for w in (
