@@ -1268,14 +1268,16 @@ class MainWindow(QMainWindow):
         try:
             context = self._cloud_context()
             path, _ = QFileDialog.getSaveFileName(
-                self, "Export Kaggle zakázky", "dub_job.zip", "ZIP (*.zip)")
+                self, "Export Kaggle zakázky", "dub_job.dubjob", "DUBBER zakázka (*.dubjob)")
             if not path:
                 return
+            if not path.lower().endswith(".dubjob"):
+                path += ".dubjob"
             summary = export_job(path, *context)
             message = (f"Exportováno: {summary['exported']}; "
                        f"již v cache: {summary['skipped']}.")
             if summary["exported"]:
-                message += "\nNahrajte pouze ZIP do soukromého Kaggle datasetu. "
+                message += "\nNahrajte pouze soubor .dubjob do soukromého Kaggle datasetu. "
                 message += "Soubor .local.json ponechte vedle ZIP na počítači."
             self._log(message)
             QMessageBox.information(self, APP_NAME, message)
@@ -1286,11 +1288,11 @@ class MainWindow(QMainWindow):
         try:
             context = self._cloud_context()
             job, _ = QFileDialog.getOpenFileName(
-                self, "Vyberte původní zakázku", "", "ZIP (*.zip)")
+                self, "Vyberte původní zakázku", "", "DUBBER zakázka (*.dubjob *.zip)")
             if not job:
                 return
             result, _ = QFileDialog.getOpenFileName(
-                self, "Vyberte dub_result.zip", str(Path(job).parent), "ZIP (*.zip)")
+                self, "Vyberte výsledek Kaggle", str(Path(job).parent), "Výsledek (*.zip *.dubresult)")
             if not result:
                 return
             summary = import_result(job, result, *context)
