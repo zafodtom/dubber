@@ -103,6 +103,9 @@ def test_runaway_first_rephrases_before_second_seed(tmp_path, monkeypatch):
 
     assert fake.calls == [original, shorter]
     assert seg.czech_text == shorter
+    # Successful retry uses seed 43, not the failed initial seed 42.
+    # This identity must survive project save and future cache-only rebuilds.
+    assert seg.seed_variant == 1
     assert seg.audio_duration == pytest.approx(2.0)
     assert seg.generation_error == ""
     assert Path(result["video"]).exists()
