@@ -26,6 +26,8 @@ from .scenario import read_scenario, write_scenario
 from .pipeline import DubberPipeline
 from .tts_provider import GenerationCancelled
 from .moss import MossSession
+from .cloud import export_job, import_result
+from .tts_cache import TTSCache
 from .xtts import (
     MODEL_DOWNLOAD_GB,
     XttsManager,
@@ -656,6 +658,15 @@ class MainWindow(QMainWindow):
         controls.addStretch(1)
         controls.addWidget(self.full_btn)
         outer.addLayout(controls)
+        cloud_controls = QHBoxLayout()
+        self.cloud_export_btn = QPushButton("Kaggle: export zakázky…")
+        self.cloud_import_btn = QPushButton("Kaggle: import výsledků…")
+        self.cloud_export_btn.clicked.connect(self._cloud_export)
+        self.cloud_import_btn.clicked.connect(self._cloud_import)
+        cloud_controls.addWidget(self.cloud_export_btn)
+        cloud_controls.addWidget(self.cloud_import_btn)
+        cloud_controls.addStretch(1)
+        outer.addLayout(cloud_controls)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
@@ -1238,6 +1249,60 @@ class MainWindow(QMainWindow):
             "Lze sestavit pouze z cache nebo opravit vybrané repliky."
         )
 
+    def _cloud_context(self):
+        if self.thread and self.thread.isRunning():
+            raise ValueError("Nejprve dokončete probíhající úlohu.")
+        if self.tts_provider.currentData() != "moss":
+            raise ValueError("Vyberte hlasový engine MOSS.")
+        segments = [DubbingSegment(**d) for d in self._table_to_segments()]
+        limit = self.segment_limit.value()
+        if limit:
+            segments = segments[:limit]
+        if not segments:
+            raise ValueError("Nejprve připravte nebo načtěte český scénář.")
+        session = MossSession(profiles=XttsProfileStore().available(),
+                              default_profile=self.xtts_profile.currentText())
+        return segments, session, TTSCache(), DubberPipeline._available_seconds
+
+    def _cloud_export(self):
+        try:
+            context = self._cloud_context()
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Export Kaggle zakázky", "dub_job.zip", "ZIP (*.zip)")
+            if not path:
+                return
+            summary = export_job(path, *context)
+            message = (f"Exportováno: {summary['exported']}; "
+                       f"již v cache: {summary['skipped']}.")
+            if summary["exported"]:
+                message += "\nNahrajte pouze ZIP do soukromého Kaggle datasetu. "
+                message += "Soubor .local.json ponechte vedle ZIP na počítači."
+            self._log(message)
+            QMessageBox.information(self, APP_NAME, message)
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+
+    def _cloud_import(self):
+        try:
+            context = self._cloud_context()
+            job, _ = QFileDialog.getOpenFileName(
+                self, "Vyberte původní zakázku", "", "ZIP (*.zip)")
+            if not job:
+                return
+            result, _ = QFileDialog.getOpenFileName(
+                self, "Vyberte dub_result.zip", str(Path(job).parent), "ZIP (*.zip)")
+            if not result:
+                return
+            summary = import_result(job, result, *context)
+            message = (f"Importováno: {summary['imported']}; "
+                       f"přeskočeno: {summary['skipped']}; "
+                       f"chybné: {summary['failed']}.\n"
+                       "Pro vytvoření MP4 použijte Sestavit z cache (bez MOSS).")
+            self._log(message)
+            QMessageBox.information(self, APP_NAME, message)
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+
     def _render_clicked(self) -> None:
         if not self.segments:
             QMessageBox.information(
@@ -1506,6 +1571,7 @@ class MainWindow(QMainWindow):
     def _set_busy(self, busy: bool) -> None:
         for w in (
             self.prepare_btn, self.render_btn, self.rebuild_btn, self.repair_btn, self.full_btn, self.regen_btn,
+            self.cloud_export_btn, self.cloud_import_btn,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
             self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
         ):
