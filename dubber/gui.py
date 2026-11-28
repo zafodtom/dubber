@@ -81,7 +81,7 @@ class Worker(QObject):
     @Slot()
     def run(self) -> None:
         segments: list[DubbingSegment] = []
-        timed_video = self.mode in {"full", "render", "rebuild"}
+        timed_video = self.mode in {"full", "render", "rebuild", "regenerate"}
         started_at = datetime.now().astimezone() if timed_video else None
         start_clock = time.monotonic() if timed_video else None
         if started_at is not None:
@@ -199,6 +199,7 @@ class Worker(QObject):
                 segment_limit=int(p.get("segment_limit") or 0),
                 save_support_files=not p.get("only_final_video", True),
                 reuse_cached_only=self.mode == "rebuild",
+                synthesize_only_ids=self.force_segment_ids if self.mode == "regenerate" else None,
             )
             self.segments_updated.emit([asdict(s) for s in segments])
             self.finished.emit(result)
@@ -1258,8 +1259,8 @@ class MainWindow(QMainWindow):
         # Czech wording/profile and leave all other segment variants untouched.
         next_variant = int(seg.get("seed_variant", 0)) + 1
         self._log(
-            f"Regeneruji segment {seg_id} s novým seedem {next_variant}; "
-            "text i profil zůstávají stejné, ostatní repliky použijí cache."
+            f"Regeneruji pouze segment {seg_id} s novým seedem {next_variant}. "
+            "Ostatní repliky zůstanou beze změny; video se nyní nesestavuje."
         )
         seg["seed_variant"] = next_variant
         self._start("regenerate", force_segment_ids={seg_id})
@@ -1298,7 +1299,7 @@ class MainWindow(QMainWindow):
 
         params = self._params()
         segs = self._table_to_segments() if mode in {"render", "regenerate", "rebuild", "repair"} else None
-        worker_mode = "render" if mode == "regenerate" else mode
+        worker_mode = mode
         self._start_worker(
             worker_mode,
             params,
@@ -1380,6 +1381,19 @@ class MainWindow(QMainWindow):
         if utility in {"xtts_status", "xtts_install"}:
             self.xtts_status.setText(f"{files.get('state', '')} — {files.get('message', '')}")
             self._log(f"XTTS: {files.get('message', '')}")
+            return
+        if utility == "segment_regenerated":
+            self._log(
+                f"Regenerace dokončena: {files.get('segment_ids', '')}. "
+                f"Projekt uložen: {files.get('project', '')}. "
+                "Pro sestavení MP4 použijte Sestavit z cache (bez MOSS)."
+            )
+            QMessageBox.information(
+                self, APP_NAME,
+                f"Replika {files.get('segment_ids', '')} byla přegenerována.\n"
+                "Ostatní repliky zůstaly beze změny.\n\n"
+                "Pro nové video klikněte na Sestavit z cache (bez MOSS)."
+            )
             return
         if utility == "timing_repair":
             self._log(
