@@ -1094,10 +1094,14 @@ class DubberPipeline:
         # project intact so an overlong ending can be repaired from cache.
         ordered_active = sorted(active, key=lambda s: (s.start, s.id))
         original_end = source_video_duration(video)
+        # MOSS clips are already retimed (up to the configured cap). Do not
+        # silently apply an additional 8% speed-up while arranging overlaps.
+        planner_tempo = 1.0 if self.tts_provider == "moss" else 1.08
         positions, tempo, collision_messages = plan_dub_timing(
             [seg.start for seg in ordered_active],
             [wav_duration(seg.audio_path) for seg in ordered_active],
             end_cap=original_end,
+            max_tempo=planner_tempo,
         )
         unresolved_collisions = [message for message in collision_messages if message.startswith("POZOR")]
         overflow_segments = [
@@ -1116,6 +1120,15 @@ class DubberPipeline:
             pos + wav_duration(seg.audio_path) / factor
             for pos, seg, factor in zip(positions, ordered_active, tempo)
         )
+        # An incomplete MOSS dub is NOT a successful export. Keep the saved
+        # project/cache so only failed lines need new synthesis.
+        if failed and self.tts_provider == "moss":
+            raise MediaError(
+                f"Chybí {len(failed)} replika/repliky MOSS: {', '.join(failed)}. "
+                f"Nejprve je opravte nebo přegenerujte. "
+                f"Projekt a cache byly zachovány; "
+                f"kontrola konce videa: {latest_end:.2f}/{original_end:.2f} s."
+            )
         if latest_end > original_end + 0.12:
             self._save_project(path=out_dir / f"{stem}_dubbing_project.json",
                                video=video, voice_instruction=voice_instruction,
@@ -1131,7 +1144,11 @@ class DubberPipeline:
         self.log("Skládám českou zvukovou stopu…")
         raw_dub_track = work / "dub_unmatched.wav"
         dub_track = artifact_dir / f"{stem}_CZ_dubbing.wav"
-        build_dub_track(active, raw_dub_track, log=self.log, normalize_segments=self.tts_provider == "moss", source_end=original_end)
+        build_dub_track(
+            active, raw_dub_track, log=self.log,
+            normalize_segments=self.tts_provider == "moss",
+            source_end=original_end, planner_max_tempo=planner_tempo,
+        )
 
         loudness_metrics: dict[str, float] = {}
         if self.loudness_match:
