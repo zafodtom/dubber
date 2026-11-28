@@ -74,3 +74,33 @@ def test_final_voice_is_not_shifted_beyond_original_video_end():
     assert capped[-1] == 12.0
     assert capped[-1] + durations[-1] <= 13.0
     assert any("nevyřešený překryv" in warning for warning in warnings)
+
+
+def test_last_two_voices_use_real_quiet_gap_without_clipping():
+    # Reproduces the user's 153.14 s video: two long final lines can
+    # fit by borrowing an existing pause BEFORE the penultimate line.
+    starts = [148.498, 151.233, 152.105]
+    durations = [1.20, 1.2016875, 1.4712083333333332]
+    positions, factors, warnings = plan_dub_timing(
+        starts, durations, end_cap=153.14, max_tempo=1.0,
+    )
+    assert positions[0] == starts[0]
+    assert positions[1] < starts[1]
+    assert positions[2] < starts[2]
+    assert positions[1] >= positions[0] + durations[0]
+    assert positions[2] >= positions[1] + durations[1]
+    assert positions[2] + durations[2] <= 153.14 + 1e-6
+    assert factors == [1.0, 1.0, 1.0]
+    assert not any("nevyřešený překryv" in warning for warning in warnings)
+
+
+def test_tail_cannot_borrow_time_from_existing_speech():
+    starts = [10.0, 11.0, 12.0]
+    durations = [1.0, 1.0, 1.5]
+    positions, factors, warnings = plan_dub_timing(
+        starts, durations, end_cap=13.0, max_tempo=1.0,
+    )
+    # The end cannot fit; report the problem rather than cutting or
+    # shifting the preceding line through already occupied speech.
+    assert positions[-1] + durations[-1] > 13.0
+    assert factors == [1.0, 1.0, 1.0]
