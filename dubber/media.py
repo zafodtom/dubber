@@ -888,7 +888,7 @@ def relative_dialogue_gains(levels: list[float | None], max_db: float = 4.0) -> 
     ]
 
 
-def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log: LogFn | None = None, *, normalize_segments: bool = False, source_end: float | None = None) -> None:
+def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log: LogFn | None = None, *, normalize_segments: bool = False, source_end: float | None = None, planner_max_tempo: float = 1.08) -> None:
     active = [s for s in segments if s.audio_path and Path(s.audio_path).exists()]
     if not active:
         raise MediaError("Není k dispozici žádný vygenerovaný zvuk.")
@@ -899,6 +899,7 @@ def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log:
         [seg.start for seg in active],
         [wav_duration(seg.audio_path) for seg in active],
         end_cap=source_end,
+        max_tempo=planner_max_tempo,
     )
     if log:
         for warning in warnings:
