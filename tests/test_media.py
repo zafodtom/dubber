@@ -387,3 +387,35 @@ def test_relative_dialogue_gains_uses_median_and_clamps_outliers():
     assert relative_dialogue_gains([-24.0, -30.0, -36.0, None]) == [-4.0, 0.0, 4.0, 0.0]
     assert relative_dialogue_gains([None, None]) == [0.0, 0.0]
 
+
+
+def test_mix_many_disjoint_windows(tmp_path):
+    """Regression: a single 169-term enable expression failed on Windows FFmpeg."""
+    source = tmp_path / "source.wav"
+    dub = tmp_path / "silence.wav"
+    result = tmp_path / "mix.wav"
+    rate = 24000
+    seconds = 70
+    with wave.open(str(source), "wb") as w:
+        w.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        w.writeframes(struct.pack("<h", 5000) * rate * seconds)
+    with wave.open(str(dub), "wb") as w:
+        w.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        w.writeframes(b"\0\0" * rate * seconds)
+    segments = [DubbingSegment(id=str(i), start=i*.4, end=i*.4+.2,
+                               source_text="test", czech_text="test")
+                for i in range(169)]
+    build_mixed_track(source, dub, segments, result)
+    assert abs(wav_duration(result)-seconds) < .1
+    with wave.open(str(result), "rb") as w:
+        def mean_abs(time):
+            w.setpos(int(time*w.getframerate()))
+            data = w.readframes(int(.035*w.getframerate()))
+            samples = struct.unpack("<" + "h"*(len(data)//2), data)
+            return sum(abs(x) for x in samples)/len(samples)
+        # Compare inside/outside windows far into later filter groups.
+        for i in (4, 50, 120, 168):
+            quiet = mean_abs(i*.4+.08)
+            normal = mean_abs(i*.4+.28)
+            assert normal > 1000
+            assert .07 < quiet/normal < .14
