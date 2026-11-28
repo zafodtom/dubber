@@ -132,10 +132,13 @@ def import_result(job_path, result_path, segments, session, cache, available_sec
         if len(names) != len(set(names)):
             raise ValueError("Duplicitní soubory v ZIP.")
         meta = json.loads(z.read("manifest.json"))
-        if (meta["schema_version"] != 1 or meta["job_id"] != local["job_id"]
-                or meta["input_sha256"] != local["input_sha256"]
-                or meta["tts_revision"] != TTS_REV or meta["codec_revision"] != CODEC_REV):
-            raise ValueError("Výsledek neodpovídá zakázce nebo modelu.")
+        expected = {"schema_version": 1, "job_id": local["job_id"],
+                    "input_sha256": local["input_sha256"],
+                    "tts_revision": TTS_REV, "codec_revision": CODEC_REV}
+        for field, value in expected.items():
+            if meta.get(field) != value:
+                raise ValueError(f"Nesoulad {field}: očekáváno {value}, výsledek {meta.get(field)}. "
+                                 "Zkontrolujte aktuální zakázku a dataset Kaggle.")
         results = meta["results"]
         if set(results) != set(mapping):
             raise ValueError("Nesouhlasí seznam replik.")
