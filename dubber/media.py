@@ -949,35 +949,73 @@ def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log:
             adjusted = sum(abs(gain) > 0.25 for gain in gains)
             log(f"MOSS: vyrovnání hlasitosti jednotlivých replik – upraveno {adjusted}/{len(active)}, limit ±4 dB.")
 
-    args: list[str] = []
-    filters: list[str] = []
-    labels: list[str] = []
-    for i, (seg, position, factor) in enumerate(zip(active, positions, factors)):
-        args += ["-i", seg.audio_path]
-        delay_ms = max(0, int(round(position * 1000)))
-        label = f"a{i}"
-        tempo_filter = f"atempo={factor:.8f}," if factor > 1.00001 else ""
-        gain_filter = f"volume={gains[i]:.4f}dB," if abs(gains[i]) > 0.01 else ""
-        filters.append(f"[{i}:a]{tempo_filter}{gain_filter}adelay={delay_ms}:all=1[{label}]")
-        labels.append(f"[{label}]")
-
-    filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0[dub]")
-
-    script = Path(tempfile.gettempdir()) / f"dubber_filter_{uuid.uuid4().hex[:8]}.txt"
-    script.write_text(";".join(filters), encoding="utf-8")
-    try:
-        _run([
-            *args,
-            _filter_script_option(ffmpeg_exe()), str(script),
-            "-map", "[dub]",
-            "-c:a", "pcm_s16le",
-            str(output_wav),
-        ])
-    finally:
+    # Keep CreateProcess command lines bounded, including long project paths.
+    # Intermediate float WAVs avoid clipping overlapping voices before the final mix.
+    def mix_group(items, target, final=False):
+        args = []
+        filters = []
+        labels = []
+        for i, (path, position, factor, gain) in enumerate(items):
+            args.extend(["-i", str(path)])
+            tempo = f"atempo={factor:.8f}," if factor > 1.00001 else ""
+            volume = f"volume={gain:.4f}dB," if abs(gain) > .01 else ""
+            delay = max(0, round(position * 1000))
+            label = f"[a{i}]"
+            filters.append(f"[{i}:a]{tempo}{volume}adelay={delay}:all=1{label}")
+            labels.append(label)
+        filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0[dub]")
+        script = target.with_suffix(".txt")
+        script.write_text(";".join(filters), encoding="utf-8")
         try:
+            _run([*args, _filter_script_option(ffmpeg_exe()), str(script),
+                  "-map", "[dub]", "-c:a", "pcm_s16le" if final else "pcm_f32le",
+                  str(target)])
+        finally:
             script.unlink(missing_ok=True)
-        except OSError:
-            pass
+
+    def partition(items):
+        group = []
+        for item in items:
+            candidate = group + [item]
+            # Conservative margin below Windows' 32767 UTF-16 code-unit limit.
+            command = subprocess.list2cmdline(
+                [str(x) for row in candidate for x in ("-i", row[0])])
+            if group and (len(candidate) > 32 or len(command.encode("utf-16-le")) // 2 > 20000):
+                yield group
+                group = [item]
+            else:
+                group = candidate
+        if group:
+            yield group
+
+    target = Path(output_wav)
+    items = [(seg.audio_path, pos, factor, gain)
+             for seg, pos, factor, gain in zip(active, positions, factors, gains)]
+    with tempfile.TemporaryDirectory(prefix="dubber_dub_") as folder:
+        root = Path(folder)
+        level = 0
+        while True:
+            groups = list(partition(items))
+            if len(groups) == 1:
+                mix_group(groups[0], target, final=True)
+                break
+            if log:
+                log(f"Dabing: sestavuji {len(items)} vstupů v {len(groups)} dávkách (úroveň {level+1}).")
+            merged = []
+            for i, group in enumerate(groups):
+                # Work relative to the first millisecond of each group to
+                # avoid writing the entire preceding silence into every WAV.
+                offset_ms = min(max(0, round(row[1]*1000)) for row in group)
+                relative = [(p, (max(0, round(t*1000))-offset_ms)/1000, f, g)
+                            for p,t,f,g in group]
+                part = root / f"level_{level}_{i}.wav"
+                mix_group(relative, part)
+                merged.append((part, offset_ms/1000, 1.0, 0.0))
+            if level:
+                for path, *_ in items:
+                    Path(path).unlink(missing_ok=True)
+            items = merged
+            level += 1
 
 
 def mux_video_dual_audio(
