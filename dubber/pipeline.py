@@ -44,6 +44,7 @@ from .tts_cache import TTSCache
 from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
 from .xtts import XttsProfileStore, XttsSession, default_xtts_home
 from .moss import MossSession, moss_max_duration
+from .cloud import payload_for as cloud_payload_for
 
 LogFn = Callable[[str], None]
 ProgressFn = Callable[[int], None]
@@ -550,6 +551,12 @@ class DubberPipeline:
                                     if self.cache_enabled and seg.id not in self.force_segment_ids
                                     else None
                                 )
+                                if restored is None and reuse_cached_only and attempt == 0:
+                                    cloud_payload = cloud_payload_for(seg, speech, available)
+                                    restored = self.cache.restore(cloud_payload, final_audio)
+                                    if restored is not None:
+                                        cache_key = self.cache.key(cloud_payload)
+                                        self.log(f"MOSS [{seg.id}]: Kaggle cache HIT")
                                 if restored is None:
                                     if reuse_cached_only:
                                         self.log(f"MOSS [{seg.id}]: bez hotového WAV v cache; přeskočeno.")
