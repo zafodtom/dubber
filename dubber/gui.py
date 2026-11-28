@@ -11,6 +11,8 @@ import traceback
 import shutil
 import uuid
 import webbrowser
+import sys
+import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
@@ -29,6 +31,7 @@ from .scenario import read_scenario, write_scenario
 from .project_layout import discover_project
 from .guided_project import save_checkpoint, load_checkpoint, prepare_reading, publish_outputs, input_identity, READING, ORIGINAL
 from .voice_clip import VoiceClipDialog, extract_voice_clip
+from .updater import check_update, download_update
 from .pipeline import DubberPipeline
 from .tts_provider import GenerationCancelled
 from .moss import MossSession
@@ -301,12 +304,43 @@ class FileRow(QWidget):
         self.edit.setText(value or "")
 
 
+class UpdateWorker(QThread):
+    result = Signal(object)
+    error = Signal(str)
+    percent = Signal(int)
+
+    def __init__(self, development, update=None, parent=None):
+        super().__init__(parent)
+        self.development = development
+        self.update = update
+
+    def run(self):
+        try:
+            if self.update:
+                self.result.emit(str(download_update(self.update, progress=self.percent.emit)))
+            else:
+                self.result.emit(check_update(__version__, self.development))
+        except Exception as exc:
+            self.error.emit(str(exc))
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Dubber – český AI dabing")
         help_menu = self.menuBar().addMenu("Nápověda")
         help_menu.addAction("O aplikaci…", self._show_about)
+        help_menu.addAction("Zkontrolovat aktualizace…", lambda: self._check_updates(False))
+        self.update_channel = help_menu.addAction("Vývojové aktualizace")
+        self.update_channel.setCheckable(True)
+        self.update_channel.setChecked(True)
+        self.auto_update = help_menu.addAction("Kontrolovat aktualizace při spuštění")
+        self.auto_update.setCheckable(True)
+        self.auto_update.setChecked(True)
+        self._update_thread = None
+        self._downloaded_update = None
+        self.update_channel.toggled.connect(lambda _: self._save_settings())
+        self.auto_update.toggled.connect(lambda _: self._save_settings())
         self.resize(1260, 880)
         self.segments: list[dict] = []
         self._imported_scenario = False
@@ -330,6 +364,82 @@ class MainWindow(QMainWindow):
         self._refresh_xtts_status()
         self._refresh_guide()
         self.tabs.setCurrentWidget(self.guide_tab)
+        if self.auto_update.isChecked():
+            QTimer.singleShot(2000, lambda: self._check_updates(True))
+
+    def _check_updates(self, silent=False):
+        if self._update_thread is not None:
+            return
+        self._update_silent = silent
+        self._update_thread = UpdateWorker(self.update_channel.isChecked(), parent=self)
+        self._update_thread.result.connect(self._update_found)
+        self._update_thread.error.connect(self._update_error)
+        self._update_thread.finished.connect(self._update_done)
+        self._update_thread.start()
+
+    @Slot(object)
+    def _update_found(self, update):
+        if not update:
+            if not self._update_silent:
+                QMessageBox.information(self, APP_NAME, f"Verze {__version__} je aktuální.")
+            return
+        self._offered_update = update
+        self._log(f"Nová verze DUBBER {update['version']} je dostupná.")
+        if self.thread is not None or self.queue_active:
+            return
+        answer = QMessageBox.question(self, APP_NAME,
+            f"Nová verze {update['version']} ({'vývojová' if update['prerelease'] else 'stabilní'}) je dostupná.\n"
+            f"Velikost: {update['size']/1024**2:.1f} MB.\n\nStáhnout aktualizaci?")
+        if answer == QMessageBox.StandardButton.Yes:
+            self._pending_update = update
+
+    @Slot()
+    def _update_done(self):
+        old = self._update_thread
+        self._update_thread = None
+        old.deleteLater()
+        pending = getattr(self, "_pending_update", None)
+        if pending:
+            self._pending_update = None
+            self._update_silent = False
+            self._update_thread = UpdateWorker(False, update=pending, parent=self)
+            self._update_thread.result.connect(self._update_downloaded)
+            self._update_thread.error.connect(self._update_error)
+            self._update_thread.percent.connect(lambda p: self.status.setText(f"Stahuji aktualizaci: {p} %"))
+            self._update_thread.finished.connect(self._update_done)
+            self._update_thread.start()
+        elif self._downloaded_update:
+            QTimer.singleShot(0, self._install_downloaded_update)
+
+    @Slot(str)
+    def _update_error(self, detail):
+        self._log("Aktualizace: " + detail)
+        if not self._update_silent:
+            QMessageBox.warning(self, APP_NAME, detail)
+
+    @Slot(object)
+    def _update_downloaded(self, path):
+        self._downloaded_update = path
+        self._log("Instalátor stažen a ověřen pomocí SHA-256.")
+
+    def _install_downloaded_update(self):
+        if not self._downloaded_update:
+            return
+        path = self._downloaded_update
+        self._downloaded_update = None
+        if self.thread is not None or self.queue_active or self.segments or not getattr(sys, "frozen", False):
+            QMessageBox.information(self, APP_NAME,
+                "Instalátor je připraven. Kvůli otevřenému projektu nebo vývojovému režimu jej spusťte ručně po ukončení aplikace:\n" + path)
+            return
+        if QMessageBox.question(self, APP_NAME, "Instalátor ověřen. Ukončit DUBBER a spustit aktualizaci?") != QMessageBox.StandardButton.Yes:
+            self._log("Stažený instalátor: " + path)
+            return
+        try:
+            self._save_settings()
+            subprocess.Popen([path], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.close()
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
 
     def _show_about(self) -> None:
         """Product information and developer attribution following the Trimenor About guide."""
@@ -1045,6 +1155,12 @@ class MainWindow(QMainWindow):
         except Exception:
             data = {}
 
+        self.update_channel.blockSignals(True)
+        self.auto_update.blockSignals(True)
+        self.update_channel.setChecked(bool(data.get("development_updates", True)))
+        self.auto_update.setChecked(bool(data.get("auto_update", True)))
+        self.update_channel.blockSignals(False)
+        self.auto_update.blockSignals(False)
         self.output.setText(data.get("output", ""))
         self.only_final_video.setChecked(bool(data.get("only_final_video", True)))
         self.segment_limit.setValue(int(data.get("segment_limit", 0)))
@@ -1083,6 +1199,8 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self) -> None:
         data = {
+            "development_updates": self.update_channel.isChecked(),
+            "auto_update": self.auto_update.isChecked(),
             "output": self.output.text(),
             "only_final_video": self.only_final_video.isChecked(),
             "segment_limit": self.segment_limit.value(),
@@ -1995,6 +2113,10 @@ class MainWindow(QMainWindow):
         self.status.setText(first[:180])
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if self._update_thread is not None:
+            QMessageBox.information(self, APP_NAME, "Probíhá kontrola nebo stahování aktualizace.")
+            event.ignore()
+            return
         if self.thread and self.thread.isRunning():
             QMessageBox.warning(self, APP_NAME, "Probíhá zpracování. Nejprve jej přerušte nebo nechte dokončit.")
             event.ignore()
