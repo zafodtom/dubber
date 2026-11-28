@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import queue
 import re
 import struct
@@ -40,7 +41,8 @@ def ffmpeg_exe() -> str:
 def _filter_script_option(exe: str) -> str:
     """FFmpeg 8 removed -filter_complex_script; retain compatibility with older builds."""
     proc = subprocess.run([exe, "-hide_banner", "-h", "full"],
-                          capture_output=True, text=True, encoding="utf-8",
+                          capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0, text=True, encoding="utf-8",
                           errors="replace", timeout=30)
     help_text = (proc.stdout or "") + (proc.stderr or "")
     return "-filter_complex_script" if re.search(r"(?m)^\s*-filter_complex_script\s", help_text) else "-/filter_complex"
@@ -52,6 +54,7 @@ def _run(args: list[str], timeout_seconds: int = 1800) -> None:
         proc = subprocess.run(
             cmd,
             capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -73,6 +76,7 @@ def _capture(args: list[str], timeout_seconds: int = 1800) -> tuple[str, str]:
         proc = subprocess.run(
             cmd,
             capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -200,7 +204,8 @@ def source_video_duration(video: str | Path) -> float:
     """Read the source container duration without decoding the source video."""
     probe = subprocess.run(
         [ffmpeg_exe(), "-hide_banner", "-i", str(video)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0, text=True, encoding="utf-8", errors="replace",
         timeout=30,
     )
     match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)",
@@ -728,30 +733,44 @@ def build_mixed_track(
 
     duck_linear = 10.0 ** (float(original_duck_db) / 20.0)
     dub_linear = 10.0 ** (float(dub_gain_db) / 20.0)
-    expr = "+".join(
-        f"between(t,{max(0.0, s.start):.6f},{max(s.start, s.end):.6f})"
-        for s in active
-    )
+    # Union overlapping windows so ducking is never applied twice.
+    windows = []
+    for start, end in sorted((max(0.0, s.start), max(s.start, s.end)) for s in active):
+        if windows and start <= windows[-1][1]:
+            windows[-1] = (windows[-1][0], max(end, windows[-1][1]))
+        else:
+            windows.append((start, end))
+    # Bound expression depth; one serial volume filter per disjoint group.
+    # A balanced or chunked graph also avoids Windows command-line limits
+    # when passed via a filter-script file.
+    groups = [windows[i:i+24] for i in range(0, len(windows), 24)]
+    filters = []
+    previous = "[0:a:0]"
+    for i, group in enumerate(groups):
+        expr = "+".join(f"between(t,{start:.6f},{end:.6f})" for start, end in group)
+        label = f"[duck{i}]"
+        filters.append(f"{previous}volume={duck_linear:.8f}:enable='{expr}'{label}")
+        previous = label
+    filters.extend([
+        f"[1:a:0]volume={dub_linear:.8f}[dubmix]",
+        f"{previous}[dubmix]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891251[mix]",
+    ])
     log(
-        f"MIX: v SRT řečových oknech tlumím originál o {abs(original_duck_db):.1f} dB "
-        f"a český hlas přidávám {dub_gain_db:+.1f} dB; mimo okna zůstává originál beze změny."
+        f"MIX: {len(windows)} sjednocených řečových oken, {len(groups)} skupin. "
+        f"Originál {original_duck_db:+.1f} dB v řeči, CZ {dub_gain_db:+.1f} dB."
     )
-    _run_live([
-        "-i", str(video),
-        "-i", str(dub_wav),
-        "-filter_complex",
-        (
-            f"[0:a:0]volume={duck_linear:.8f}:enable='{expr}'[ducked];"
-            f"[1:a:0]volume={dub_linear:.8f}[dubmix];"
-            "[ducked][dubmix]amix=inputs=2:duration=first:normalize=0,"
-            "alimiter=limit=0.891251[mix]"
-        ),
-        "-map", "[mix]",
-        "-ac", "2",
-        "-ar", "48000",
-        "-c:a", "pcm_s16le",
-        str(output_wav),
-    ], log=log, label="MIX")
+    script = Path(tempfile.gettempdir()) / f"dubber_mix_{uuid.uuid4().hex[:8]}.txt"
+    script.write_text(";".join(filters), encoding="utf-8")
+    try:
+        _run_live([
+            "-i", str(video), "-i", str(dub_wav),
+            _filter_script_option(ffmpeg_exe()), str(script),
+            "-map", "[mix]", "-ac", "2", "-ar", "48000",
+            "-c:a", "pcm_s16le", str(output_wav),
+        ], log=log, label="MIX")
+    finally:
+        script.unlink(missing_ok=True)
+
 
 def mux_video_mixed(
     video: str | Path,
