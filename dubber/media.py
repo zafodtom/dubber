@@ -14,6 +14,7 @@ import time
 import uuid
 import wave
 from collections import deque
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
@@ -33,6 +34,16 @@ def ffmpeg_exe() -> str:
     if not exe or not Path(exe).exists():
         raise MediaError("FFmpeg nebyl nalezen. Znovu nainstalujte balíček imageio-ffmpeg.")
     return exe
+
+
+@lru_cache(maxsize=4)
+def _filter_script_option(exe: str) -> str:
+    """FFmpeg 8 removed -filter_complex_script; retain compatibility with older builds."""
+    proc = subprocess.run([exe, "-hide_banner", "-h", "full"],
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=30)
+    help_text = (proc.stdout or "") + (proc.stderr or "")
+    return "-filter_complex_script" if re.search(r"(?m)^\s*-filter_complex_script\s", help_text) else "-/filter_complex"
 
 
 def _run(args: list[str], timeout_seconds: int = 1800) -> None:
@@ -609,7 +620,7 @@ def extract_speech_windows(
     try:
         _run([
             "-i", str(source),
-            "-filter_complex_script", str(script),
+            _filter_script_option(ffmpeg_exe()), str(script),
             "-map", "[out]",
             "-ac", "1",
             "-ar", "24000",
@@ -937,7 +948,7 @@ def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log:
     try:
         _run([
             *args,
-            "-filter_complex_script", str(script),
+            _filter_script_option(ffmpeg_exe()), str(script),
             "-map", "[dub]",
             "-c:a", "pcm_s16le",
             str(output_wav),
