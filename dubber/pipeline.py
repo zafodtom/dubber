@@ -591,6 +591,10 @@ class DubberPipeline:
                                         "device": "cpu",
                                         "generation_seconds": take.generation_seconds,
                                     })
+                                # Keep the actual successful seed in the project:
+                                # a later cache-only rebuild must not look up
+                                # the failed first seed for the revised wording.
+                                seg.seed_variant = seed_variant
                                 break
                             if take is None:
                                 if reuse_cached_only:
