@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -23,7 +24,8 @@ def extract_voice_clip(video, destination, start, duration):
                            "-ss", str(start), "-i", str(video), "-t", str(duration),
                            "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "24000",
                            "-c:a", "pcm_s16le", str(dst)],
-                          capture_output=True, timeout=120)
+                          capture_output=True, timeout=120,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0)
     if proc.returncode or not dst.is_file() or wav_duration(dst) < 2.95:
         dst.unlink(missing_ok=True)
         raise ValueError("Referenční úsek se nepodařilo získat.")
