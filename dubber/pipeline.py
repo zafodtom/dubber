@@ -558,11 +558,31 @@ class DubberPipeline:
                                     self.log(
                                         f"MOSS [{seg.id}] pokus {attempt+1}/3: "
                                         f"vadná délka {duration:.2f} s "
-                                        f"(okno {available:.2f} s, limit {limit:.2f} s); "
-                                        "zkouším jiný seed."
+                                        f"(okno {available:.2f} s, limit {limit:.2f} s)."
                                     )
                                     final_audio.unlink(missing_ok=True)
                                     take = None
+                                    # A runaway take must not block text repair:
+                                    # retry a meaning-preserving SHORTER line
+                                    # before spending CPU on another seed.
+                                    if (attempt == 0 and not reuse_cached_only
+                                            and self.adapt_czech_timing and self.ai is not None
+                                            and not seg.locked_text):
+                                        try:
+                                            shorter = self.ai.retime_czech_segment(
+                                                seg, actual_seconds=duration,
+                                                target_seconds=available * 0.85,
+                                            ).strip()
+                                        except Exception as exc:
+                                            self.log(f"MOSS [{seg.id}]: oprava vadného WAV selhala: {exc}")
+                                        else:
+                                            if shorter and len(shorter) < len(seg.czech_text):
+                                                self.log(
+                                                    f"MOSS [{seg.id}]: vadný WAV – před dalším "
+                                                    f"pokusem měním text {len(seg.czech_text)} "
+                                                    f"→ {len(shorter)} znaků."
+                                                )
+                                                seg.czech_text = shorter
                                     continue
                                 if self.cache_enabled and restored is None:
                                     self.cache.store(payload, final_audio, {
