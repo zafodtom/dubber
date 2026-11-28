@@ -133,3 +133,68 @@ def test_missing_moss_line_prevents_silent_incomplete_mp4(tmp_path, monkeypatch)
     assert len([text for text in fake.calls if text == "unusable"]) == 3
     assert list(tmp_path.glob("*_dubbing_project.json"))
     assert not list(tmp_path.glob("*_CZ_dubbed.mp4"))
+
+
+def test_single_regeneration_synthesizes_only_selected_moss_voice(tmp_path, monkeypatch):
+    import json
+    from dubber.tts_cache import TTSCache
+
+    fake = _FakeMoss(lambda text: 1.0)
+    pipe = _pipeline(tmp_path, fake)
+    pipe.cache_enabled = True
+    pipe.cache = TTSCache(tmp_path / "cache")
+    pipe.ai = None
+    pipe.force_segment_ids = {"040"}
+
+    untouched = _segment("039", 0.0, 2.0, "Původní hotová replika.")
+    untouched.seed_variant = 7
+    untouched.cache_key = "preserved-cache-id"
+    untouched.audio_duration = 1.4
+    untouched.tts_model_used = "original-moss"
+    selected = _segment("040", 2.1, 5.41, "Nová replika.")
+    selected.seed_variant = 1
+    finish = _segment("041", 5.5, 6.7, "Závěrečná replika.")
+    finish.seed_variant = 3
+
+    def must_not_mix(*args, **kwargs):
+        raise AssertionError("Samostatná regenerace nesmí sestavit video.")
+
+    monkeypatch.setattr("dubber.pipeline.build_dub_track", must_not_mix)
+    monkeypatch.setattr("dubber.pipeline.source_video_duration", must_not_mix)
+
+    result = pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[untouched, selected, finish],
+        voice_instruction="",
+        output_dir=str(tmp_path),
+        synthesize_only_ids={"040"},
+    )
+
+    assert result["utility"] == "segment_regenerated"
+    assert result["segment_ids"] == "040"
+    assert fake.calls == ["Nová replika."]
+    assert untouched.seed_variant == 7
+    assert untouched.cache_key == "preserved-cache-id"
+    assert untouched.audio_duration == pytest.approx(1.4)
+    assert untouched.tts_model_used == "original-moss"
+    assert finish.seed_variant == 3
+    assert selected.audio_duration == pytest.approx(1.0)
+    assert Path(result["project"]).is_file()
+    project = json.loads(Path(result["project"]).read_text(encoding="utf-8"))
+    assert [row["id"] for row in project["segments"]] == ["039", "040", "041"]
+    assert project["segments"][0]["cache_key"] == "preserved-cache-id"
+    assert not list(tmp_path.glob("*_CZ_dubbed.mp4"))
+
+
+def test_single_regeneration_rejects_unknown_segment(tmp_path):
+    fake = _FakeMoss(lambda text: 1.0)
+    pipe = _pipeline(tmp_path, fake)
+    with pytest.raises(ValueError, match="Neplatný výběr"):
+        pipe.render(
+            video=str(tmp_path / "source.mp4"),
+            segments=[_segment("040", 0.0, 2.0, "Česká replika.")],
+            voice_instruction="",
+            output_dir=str(tmp_path),
+            synthesize_only_ids={"999"},
+        )
+    assert fake.calls == []
