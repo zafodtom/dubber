@@ -1,0 +1,55 @@
+name: Windows installer
+on:
+  push:
+    branches: [feature/workflow-redesign]
+    paths: ['.github/workflows/windows-installer.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt pytest
+      - name: Compile
+        run: python -m compileall -q app.py dubber
+      - name: Test
+        run: python -m pytest -q
+      - name: Freeze application
+        run: >-
+          python -m PyInstaller --noconfirm --clean --windowed --name Dubber
+          --collect-all imageio_ffmpeg
+          --collect-submodules keyring.backends
+          --add-data "dubber/xtts_worker.py;dubber"
+          --add-data "dubber/moss_worker.py;dubber"
+          --add-data "LICENSE;."
+          app.py
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $version = python -c "from dubber import __version__; print(__version__)"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { throw "Inno Setup not available" }
+          & $iscc "/DAppVersion=$version" installer/Dubber.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "release/DUBBER_Setup_$version.exe"
+          if (!(Test-Path $exe)) { throw "Installer missing" }
+          (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() | Set-Content "$exe.sha256" -Encoding ascii
+      - name: Upload installer for development testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: DUBBER-Windows-Installer
+          path: release/*
+          if-no-files-found: error
+          retention-days: 7
