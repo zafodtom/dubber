@@ -444,7 +444,15 @@ class DubberPipeline:
         segment_limit: int = 0,
         save_support_files: bool = True,
         reuse_cached_only: bool = False,
+        synthesize_only_ids: set[str] | None = None,
     ) -> dict[str, str]:
+        if synthesize_only_ids is not None:
+            synthesize_only_ids = set(synthesize_only_ids)
+            unknown = synthesize_only_ids - {s.id for s in segments}
+            if not synthesize_only_ids or unknown:
+                raise ValueError(f"Neplatný výběr replik pro regeneraci: {sorted(unknown)}")
+            if reuse_cached_only:
+                raise ValueError("Samostatnou regeneraci nelze kombinovat se sestavením z cache.")
         if reuse_cached_only and self.tts_provider != "moss":
             raise ValueError("Sestavení pouze z cache je zatím dostupné pro MOSS.")
         if reuse_cached_only:
@@ -482,6 +490,10 @@ class DubberPipeline:
             with (nullcontext(session) if reuse_cached_only else session) as speech:
                 for i, seg in enumerate(segments):
                     self._check_cancel()
+                    if synthesize_only_ids is not None and seg.id not in synthesize_only_ids:
+                        # Keep every other line (text, seed, audio metadata,
+                        # cache identity) exactly as loaded from the project.
+                        continue
                     available = self._available_seconds(segments, i)
                     seg.generation_error = ""
                     seg.timing_warning = ""
@@ -1067,6 +1079,27 @@ class DubberPipeline:
             voice_instruction=voice_instruction,
             segments=segments,
         )
+
+        if synthesize_only_ids is not None:
+            # One selected voice take is complete. Do not mix, mux, or run the
+            # collision planner against the rest of the imported project.
+            if failed:
+                raise TTSProviderError(
+                    f"Regenerace repliky {', '.join(failed)} selhala. "
+                    "Ostatní repliky a cache zůstaly beze změny.",
+                    kind="runtime",
+                )
+            selected = [s for s in segments if s.id in synthesize_only_ids]
+            self.progress(100)
+            self.log(
+                f"Samostatná regenerace hotova: {', '.join(s.id for s in selected)}. "
+                "Video nebylo znovu sestaveno; pro nový MP4 použijte Sestavit z cache."
+            )
+            return {
+                "utility": "segment_regenerated",
+                "segment_ids": ", ".join(s.id for s in selected),
+                "project": str(project_path),
+            }
 
         measured = [seg for seg in segments if seg.audio_duration > 0]
         if measured:
