@@ -419,3 +419,29 @@ def test_mix_many_disjoint_windows(tmp_path):
             normal = mean_abs(i*.4+.28)
             assert normal > 1000
             assert .07 < quiet/normal < .14
+
+
+def test_dub_track_631_inputs_with_long_paths(tmp_path):
+    from dubber.media import build_dub_track
+    directory = tmp_path / ("long_project_" + "x"*80)
+    directory.mkdir()
+    clip = directory / "reference_voice.wav"
+    rate = 24000
+    with wave.open(str(clip), "wb") as w:
+        w.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        w.writeframes(struct.pack("<h", 2000) * (rate//10))
+    segments = [DubbingSegment(id=str(i), start=i*.15, end=i*.15+.1,
+                 source_text="test", czech_text="test", audio_path=str(clip))
+                for i in range(631)]
+    target = tmp_path / "long_dub.wav"
+    build_dub_track(segments, target)
+    assert abs(wav_duration(target) - (630*.15+.1)) < .05
+    with wave.open(str(target), "rb") as w:
+        for i in (0, 31, 32, 63, 64, 300, 630):
+            w.setpos(round((i*.15+.04)*w.getframerate()))
+            data = w.readframes(20)
+            samples = struct.unpack("<"+"h"*(len(data)//2), data)
+            assert all(1900 <= value <= 2100 for value in samples)
+            w.setpos(round((i*.15+.12)*w.getframerate())) if i < 630 else None
+            if i < 630:
+                assert not any(w.readframes(20))
