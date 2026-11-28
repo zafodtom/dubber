@@ -250,9 +250,12 @@ Current Czech: {segment.czech_text}
         prompt = f"""
 You are a Czech dubbing dialogue editor. Adapt ONE existing Czech line to better match a measured speech duration.
 
-The original Czech subtitle below is the authoritative MEANING source. Preserve every material fact, command,
-relationship, grammatical person, tone and explicit terminology. Do not censor, intensify, invent events,
-add new facts, or change who does what to whom.
+The English source is authoritative for FACTS and semantic scope. The original Czech subtitle is
+the style/terminology reference, but may contain an earlier translation error; correct such errors
+rather than preserving them. Preserve every material fact, command, relationship, grammatical
+person, tone and explicit terminology. Do not censor, intensify, invent events, add facts,
+or change who does what to whom. Never pull content from an adjacent sentence into this line:
+a repeated or prematurely translated idea can make two consecutive dubbed lines nonsensical.
 
 The current synthesized voice rendering lasts {actual_seconds:.2f} seconds, while the source speech window is
 {target_seconds:.2f} seconds. Aim for natural spoken Czech occupying roughly 88–96% of that window.
