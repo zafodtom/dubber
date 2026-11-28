@@ -4,6 +4,11 @@ on:
     branches: [feature/workflow-redesign]
     paths: ['.github/workflows/windows-installer.yml']
   workflow_dispatch:
+    inputs:
+      publish_prerelease:
+        description: 'Publish verified installer as development prerelease (after distribution review)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -53,3 +58,30 @@ jobs:
           path: release/*
           if-no-files-found: error
           retention-days: 7
+  publish-development:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_prerelease && github.ref == 'refs/heads/feature/workflow-redesign'
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: DUBBER-Windows-Installer
+          path: release
+      - name: Publish immutable development version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content dubber/__init__.py -Raw).Trim() -replace '^__version__\s*=\s*"([^"]+)"$', '$1'
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version" }
+          $tag = "v$version"
+          $exe = "release/DUBBER_Setup_$version.exe"
+          $checksum = (Get-Content "$exe.sha256" -Raw).Trim().ToLower()
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $checksum) { throw "Checksum mismatch" }
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -eq 0) { throw "Release already exists; bump the version instead of replacing it." }
+          gh release create $tag $exe "$exe.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "DUBBER $version (Development)" --notes "Development build. Unsigned Windows x64 installer."
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
