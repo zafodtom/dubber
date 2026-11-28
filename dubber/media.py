@@ -789,6 +789,32 @@ def plan_dub_timing(
     positions = original.copy()
     factors = [1.0] * len(starts)
     warnings: list[str] = []
+    if end_cap is not None and len(starts) >= 2:
+        # The final pair may borrow a REAL quiet gap preceding it. This is
+        # deliberately separate from the ±0.25 s adjustment of ordinary lines:
+        # a long unspoken lead-in can save the ending without clipping words.
+        tail_guard = 0.02
+        last = len(starts) - 1
+        latest_last = max(0.0, end_cap - durations[last])
+        if 0 < original[last] - latest_last <= 1.10:
+            candidate_previous = min(
+                original[last - 1],
+                latest_last - durations[last - 1] - tail_guard,
+            )
+            previous_boundary = (
+                original[last - 2] + durations[last - 2] + tail_guard
+                if last >= 2 else 0.0
+            )
+            earliest_previous = max(
+                0.0, original[last - 1] - 1.10, previous_boundary
+            )
+            if candidate_previous >= earliest_previous:
+                positions[last - 1] = candidate_previous
+                positions[last] = latest_last
+                warnings.append(
+                    f"Konec videa: poslední dvě repliky posunuty v rámci "
+                    f"skutečné předchozí pauzy; bez ořezu řeči."
+                )
     for i in range(1, len(starts)):
         previous_end = positions[i - 1] + durations[i - 1] / factors[i - 1]
         overlap = previous_end - positions[i]
