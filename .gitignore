@@ -33,3 +33,19 @@ moss_comparison/
 # OS
 Thumbs.db
 .DS_Store
+
+# Private dubbing projects and cloud interchange
+*.dubjob
+*.dubresult
+*.local.json
+dub_job*.zip
+dub_result*.zip
+*_dubbing_project.json
+*.srt
+*.vtt
+*TRANSCRIPT*.txt
+kaggle.json
+*.pem
+*.p12
+*.pfx
+.ipynb_checkpoints/
