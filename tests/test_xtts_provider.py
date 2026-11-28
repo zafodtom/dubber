@@ -91,6 +91,9 @@ def _patch_media(monkeypatch) -> None:
         "mux_video_dual_audio",
         lambda video, dub, output, log=None: Path(output).write_bytes(b"mp4"),
     )
+    # Pipeline timing tests use a placeholder source.mp4; provide a stable duration
+    # instead of invoking FFmpeg against a file that intentionally does not exist.
+    monkeypatch.setattr(pipeline_module, "source_video_duration", lambda video: 10.0)
 
 
 class _FakeXtts:
@@ -850,3 +853,36 @@ def test_render_logs_read_only_timing_diagnostics(tmp_path, monkeypatch) -> None
     assert "přidáno=" in diag[0]
     assert "atempo=" in diag[0]
     assert "nástup řeči=" in diag[0]
+
+
+def test_render_uses_source_video_duration_as_timing_end_cap(tmp_path, monkeypatch) -> None:
+    _patch_media(monkeypatch)
+    import dubber.pipeline as pipeline_module
+
+    captured = {}
+    original_plan = pipeline_module.plan_dub_timing
+
+    def capture_plan(starts, durations, *, end_cap=None):
+        captured["end_cap"] = end_cap
+        return original_plan(starts, durations, end_cap=end_cap)
+
+    monkeypatch.setattr(pipeline_module, "source_video_duration", lambda video: 12.5)
+    monkeypatch.setattr(pipeline_module, "plan_dub_timing", capture_plan)
+
+    pipe = DubberPipeline(
+        api_key="",
+        text_model="gpt-5.6-luna",
+        xtts_default_profile="Female 1",
+        cache_enabled=False,
+    )
+    monkeypatch.setattr(pipe, "_xtts_session", lambda: _FakeXtts())
+    pipe.render(
+        video=str(tmp_path / "source.mp4"),
+        segments=[_segment("Český dabing.")],
+        voice_instruction="",
+        output_dir=str(tmp_path),
+        generate_cz_only=False,
+        save_support_files=False,
+    )
+
+    assert captured["end_cap"] == pytest.approx(12.5)
