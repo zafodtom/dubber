@@ -845,7 +845,7 @@ def plan_dub_timing(
 def _clip_mean_volume_db(path: str | Path) -> float | None:
     """Measure an individual spoken take; avoid changing cached audio."""
     _, stderr = _capture(["-i", str(path), "-af", "volumedetect", "-f", "null", "-"])
-    match = re.search(r"mean_volume:\\s*(-?[\\d.]+) dB", stderr)
+    match = re.search(r"mean_volume:\s*(-?[\d.]+) dB", stderr)
     return float(match.group(1)) if match else None
 
 
