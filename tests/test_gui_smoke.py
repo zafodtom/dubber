@@ -161,3 +161,34 @@ def test_file_row_places_browse_button_before_textbox():
     assert row.layout().itemAt(0).widget().text() == "…"
     assert row.layout().itemAt(1).widget() is row.edit
 
+
+
+def test_single_regeneration_uses_dedicated_worker_mode(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._fill_table([{
+        "id": "040", "start": 2.0, "end": 4.0,
+        "source_text": "Original.", "czech_text": "Přeložená replika.",
+        "seed_variant": 2, "audio_duration": 1.0,
+        "cache_key": "existing-cache",
+    }])
+    window.table.selectRow(0)
+    monkeypatch.setattr(window, "_validate", lambda mode: True)
+    monkeypatch.setattr(window, "_save_settings", lambda: None)
+    started = []
+    monkeypatch.setattr(
+        window, "_start_worker",
+        lambda mode, params, **kwargs: started.append((mode, kwargs)),
+    )
+    window._regenerate_selected()
+
+    assert len(started) == 1
+    assert started[0][0] == "regenerate"
+    assert started[0][1]["force_segment_ids"] == {"040"}
+    assert started[0][1]["segments"][0]["seed_variant"] == 3
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
