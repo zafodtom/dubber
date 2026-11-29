@@ -8,16 +8,13 @@ on:
       publish_prerelease:
         description: 'Publish verified installer as development prerelease (after distribution review)'
         type: boolean
+        required: false
         default: false
 permissions:
   contents: read
 concurrency:
   group: installer-${{ github.ref }}
   cancel-in-progress: true
-env:
-  FFMPEG_ASSET_URL: https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/assets/808532586
-  FFMPEG_SHA256: ed6eb4900d3df2bc14eafd78aceae0ae5e856de60b691634000a44e631ca637a
-  FFMPEG_ASSET_NAME: ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip
 jobs:
   build:
     runs-on: windows-latest
@@ -35,6 +32,10 @@ jobs:
         run: python tools/write_dependency_manifest.py build/DEPENDENCY_VERSIONS.txt
       - name: Download and verify LGPL shared FFmpeg
         shell: pwsh
+        env:
+          FFMPEG_ASSET_URL: https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/assets/808532586
+          FFMPEG_SHA256: ed6eb4900d3df2bc14eafd78aceae0ae5e856de60b691634000a44e631ca637a
+          FFMPEG_ASSET_NAME: ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip
         run: |
           New-Item -ItemType Directory -Force build/ffmpeg-download, build/ffmpeg-bundle | Out-Null
           $archive = "build/ffmpeg-download/$env:FFMPEG_ASSET_NAME"
