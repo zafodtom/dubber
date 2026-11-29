@@ -1,7 +1,7 @@
 name: Windows installer
 on:
   push:
-    branches: [feature/workflow-redesign]
+    branches: [feature/workflow-redesign, 'fix/**']
     paths:
       - '.github/workflows/**'
       - 'dubber/**'
@@ -40,6 +40,15 @@ jobs:
         run: python -m pip install -r requirements-dev.txt pytest
       - name: Record exact dependency environment
         run: python tools/write_dependency_manifest.py build/DEPENDENCY_VERSIONS.txt
+      - name: Collect third-party Python license texts
+        run: python tools/collect_dependency_licenses.py build/THIRD_PARTY_LICENSES
+      - name: Verify Qt for Python license material
+        shell: pwsh
+        run: |
+          $index = Get-Content build/THIRD_PARTY_LICENSES/INDEX.md -Raw
+          if ($index -notmatch '(?im)^## PySide6 ') { throw "PySide6 package missing from license inventory" }
+          if ($index -notmatch '(?im)^## PySide6-Essentials ') { throw "PySide6-Essentials package missing from license inventory" }
+          if ($index -notmatch '(?im)^## shiboken6 ') { throw "shiboken6 package missing from license inventory" }
       - name: Download and verify LGPL shared FFmpeg
         shell: pwsh
         env:
@@ -80,6 +89,7 @@ jobs:
           --add-data "LICENSE;."
           --add-data "THIRD_PARTY_NOTICES.md;."
           --add-data "build/DEPENDENCY_VERSIONS.txt;."
+          --add-data "build/THIRD_PARTY_LICENSES;THIRD_PARTY_LICENSES"
           app.py
       - name: Audit frozen distribution
         run: python tools/audit_ffmpeg_bundle.py dist/Dubber
@@ -96,6 +106,7 @@ jobs:
           Copy-Item THIRD_PARTY_NOTICES.md "release/DUBBER_THIRD_PARTY_NOTICES_$version.md"
           Copy-Item build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt "release/FFMPEG_SOURCE_OFFER_$version.txt"
           Copy-Item build/DEPENDENCY_VERSIONS.txt "release/DEPENDENCY_VERSIONS_$version.txt"
+          Copy-Item build/THIRD_PARTY_LICENSES "release/THIRD_PARTY_LICENSES_$version" -Recurse
           (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() | Set-Content "$exe.sha256" -Encoding ascii
       - name: Upload installer for development testing
         uses: actions/upload-artifact@v4
