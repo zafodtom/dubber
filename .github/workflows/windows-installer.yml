@@ -52,7 +52,7 @@ jobs:
         run: |
           $index = Get-Content build/THIRD_PARTY_LICENSES/INDEX.md -Raw
           if ($index -notmatch '(?im)^## PySide6 ') { throw "PySide6 package missing from license inventory" }
-          if ($index -notmatch '(?im)^## PySide6-Essentials ') { throw "PySide6-Essentials package missing from license inventory" }
+          if ($index -notmatch '(?im)^## PySide6[-_]Essentials ') { throw "PySide6-Essentials package missing from license inventory" }
           if ($index -notmatch '(?im)^## shiboken6 ') { throw "shiboken6 package missing from license inventory" }
       - name: Download and verify LGPL shared FFmpeg
         shell: pwsh
