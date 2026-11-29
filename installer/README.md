@@ -31,7 +31,8 @@ DUBBER uses the community PySide6 distribution. Qt for Python is offered under
 LGPLv3/GPLv3 and commercial terms. The applicable license depends on the
 components actually included. DUBBER distributes the Qt libraries dynamically;
 the accompanying license texts and package/version inventory are included in
-`THIRD_PARTY_LICENSES` and `DEPENDENCY_VERSIONS.txt`. Do not remove or
+`THIRD_PARTY_LICENSES` and `DEPENDENCY_VERSIONS.txt`, including the LGPLv3
+license text at `THIRD_PARTY_LICENSES/Qt/LGPL-3.0-only.txt`. Do not remove or
 replace those files when redistributing the application.
 
 The Qt for Python license overview and component-level notices are available at:
