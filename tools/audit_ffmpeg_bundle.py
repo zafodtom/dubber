@@ -5,23 +5,28 @@ import sys
 import tempfile
 from pathlib import Path
 
-FILTER_SMOKE = (
-    "silenceremove=start_periods=1:start_duration=0.01:start_threshold=-45dB,"
-    "areverse,afade=t=in:d=0.01,atempo=1.0,loudnorm=I=-16:TP=-1.5:LRA=11,"
-    "volume=1,alimiter=limit=0.95,adelay=1:all=1"
-)
+FILTER_SMOKES = {
+    "silenceremove": "silenceremove=start_periods=1:start_duration=0.01:start_threshold=-45dB",
+    "areverse": "areverse",
+    "afade": "afade=t=in:d=0.01",
+    "atempo": "atempo=1.0",
+    "loudnorm": "loudnorm=I=-16:TP=-1.5:LRA=11",
+    "volume": "volume=1",
+    "alimiter": "alimiter=limit=0.95",
+    "adelay": "adelay=1:all=1",
+}
 
 
-def run(exe: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+def run(exe: Path, *args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         [str(exe), "-hide_banner", *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=60,
+        timeout=timeout,
     )
-    if check and proc.returncode != 0:
+    if proc.returncode != 0:
         raise SystemExit(
             f"FFmpeg audit command failed: {args}\n{(proc.stderr or proc.stdout)[-4000:]}"
         )
@@ -63,33 +68,38 @@ def main() -> int:
     ):
         raise SystemExit("Missing FFmpeg license files")
 
-    # Exercise the exact filter/encoder families used by dubber/media.py.
+    # Exercise the exact filter families used by dubber/media.py independently.
+    # Keeping each input finite avoids a filter test masking the result by waiting
+    # on an unbounded lavfi source.
+    for name, filter_graph in FILTER_SMOKES.items():
+        run(
+            ffmpeg,
+            "-f", "lavfi",
+            "-i", "sine=frequency=1000:duration=0.25",
+            "-af", filter_graph,
+            "-t", "0.2",
+            "-f", "null",
+            "-",
+        )
+
     run(
         ffmpeg,
         "-f", "lavfi",
-        "-i", "anullsrc=r=24000:cl=mono",
-        "-t", "0.1",
-        "-af", FILTER_SMOKE,
-        "-f", "null",
-        "-",
-    )
-    run(
-        ffmpeg,
+        "-i", "anullsrc=r=24000:cl=mono:d=0.25",
         "-f", "lavfi",
-        "-i", "anullsrc=r=24000:cl=mono",
-        "-f", "lavfi",
-        "-i", "anullsrc=r=24000:cl=mono",
-        "-t", "0.1",
+        "-i", "anullsrc=r=24000:cl=mono:d=0.25",
+        "-t", "0.2",
         "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=longest:normalize=0",
         "-f", "null",
         "-",
     )
+
     with tempfile.TemporaryDirectory(prefix="dubber_ffmpeg_audit_") as temp:
         output = Path(temp) / "aac.m4a"
         run(
             ffmpeg,
             "-f", "lavfi",
-            "-i", "anullsrc=r=24000:cl=mono",
+            "-i", "anullsrc=r=24000:cl=mono:d=0.25",
             "-t", "0.1",
             "-c:a", "aac",
             "-b:a", "64k",
