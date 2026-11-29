@@ -10,4 +10,4 @@ The corresponding source code is available from the [FFmpeg source repository](h
 
 ## Python and Qt stack
 
-The installer is built with Python 3.12, PySide6/Qt, PyInstaller, imageio-ffmpeg, openai, python-docx and keyring. Exact direct and transitive versions used for each build are recorded in `DEPENDENCY_VERSIONS.txt` and shipped with the installer. Their upstream license texts are retained by the respective Python distributions; the build manifest identifies each package and version for reproducibility.
+The installer is built with Python 3.12, PySide6/Qt, PyInstaller, openai, python-docx and keyring. Exact direct and transitive versions used for each build are recorded in `DEPENDENCY_VERSIONS.txt` and shipped with the installer. Their upstream license texts are retained by the respective Python distributions; the build manifest identifies each package and version for reproducibility.
