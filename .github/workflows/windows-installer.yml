@@ -81,8 +81,11 @@ jobs:
           "Asset: $env:FFMPEG_ASSET_NAME" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
           "Asset API: $env:FFMPEG_ASSET_URL" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
           "SHA-256: $env:FFMPEG_SHA256" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
-          "Source: https://github.com/FFmpeg/FFmpeg/tree/release/9.1" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
-          "This unmodified LGPL shared build and its corresponding source are available from the URLs above." | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "FFmpeg source tag: https://github.com/FFmpeg/FFmpeg/tree/n9.1" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "FFmpeg source commit: 74e4393595cf2b5857f0da925c4e0dd74ea306e5" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "Build scripts repository: https://github.com/FFmpeg-Builds/FFmpeg-Builds" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "Build scripts commit: c749f2e6531ef8ff4b83c5babe7af739d5243aa6" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "Binary archive and SHA-256 above identify the exact shared LGPL build distributed by DUBBER. Corresponding FFmpeg source and the upstream build scripts are available at the pinned revisions above." | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
           Copy-Item THIRD_PARTY_NOTICES.md build/ffmpeg-bundle/THIRD_PARTY_NOTICES.md
           Copy-Item build/DEPENDENCY_VERSIONS.txt build/ffmpeg-bundle/DEPENDENCY_VERSIONS.txt
       - name: Compile
