@@ -1078,7 +1078,7 @@ def mux_video_three_audio(
     log: LogFn | None = None,
     timeout_seconds: int = 1800,
 ) -> None:
-    """Create the canonical Dubber MP4 with Original, Czech dub and Czech mix."""
+    """Create MP4 audio order: Czech mix (default), Original, Czech dub."""
     video = Path(video)
     dub_wav = Path(dub_wav)
     mixed_wav = Path(mixed_wav)
@@ -1098,8 +1098,8 @@ def mux_video_three_audio(
     log(f"MUX: česká WAV = {dub_wav} ({dub_wav.stat().st_size / 1024 / 1024:.1f} MB)")
     log(f"MUX: mix WAV = {mixed_wav} ({mixed_wav.stat().st_size / 1024 / 1024:.1f} MB)")
     log(
-        "MUX: mapování: Audio 1 Original | Audio 2 Český dabing | "
-        "Audio 3 Český mix"
+        "MUX: mapování: Audio 1 Český mix (default) | Audio 2 Original | "
+        "Audio 3 Český dabing"
     )
 
     _run_live([
@@ -1108,19 +1108,19 @@ def mux_video_three_audio(
         "-i", str(mixed_wav),
         "-t", f"{source_length:.3f}",
         "-map", "0:v:0",
+        "-map", "2:a:0",
         "-map", "0:a:0",
         "-map", "1:a:0",
-        "-map", "2:a:0",
         "-map_metadata", "0",
         "-c:v", "copy",
         "-c:a:0", "aac", "-b:a:0", "192k",
         "-c:a:1", "aac", "-b:a:1", "192k",
         "-c:a:2", "aac", "-b:a:2", "192k",
-        "-metadata:s:a:0", "handler_name=Original",
-        "-metadata:s:a:1", "language=ces",
-        "-metadata:s:a:1", "handler_name=Český dabing",
+        "-metadata:s:a:0", "language=ces",
+        "-metadata:s:a:0", "handler_name=Český mix",
+        "-metadata:s:a:1", "handler_name=Original",
         "-metadata:s:a:2", "language=ces",
-        "-metadata:s:a:2", "handler_name=Český mix",
+        "-metadata:s:a:2", "handler_name=Český dabing",
         "-disposition:a:0", "default",
         "-disposition:a:1", "0",
         "-disposition:a:2", "0",
