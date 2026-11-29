@@ -46,14 +46,19 @@ jobs:
       - name: Record exact dependency environment
         run: python tools/write_dependency_manifest.py build/DEPENDENCY_VERSIONS.txt
       - name: Collect third-party Python license texts
-        run: python tools/collect_dependency_licenses.py build/THIRD_PARTY_LICENSES
+        run: |
+          python tools/collect_dependency_licenses.py build/THIRD_PARTY_LICENSES
+          New-Item -ItemType Directory -Force build/THIRD_PARTY_LICENSES/Qt | Out-Null
+          Copy-Item licenses/LGPL-3.0-only.txt build/THIRD_PARTY_LICENSES/Qt/LGPL-3.0-only.txt
       - name: Verify Qt for Python license material
         shell: pwsh
         run: |
           $index = Get-Content build/THIRD_PARTY_LICENSES/INDEX.md -Raw
           if ($index -notmatch '(?im)^## PySide6 ') { throw "PySide6 package missing from license inventory" }
           if ($index -notmatch '(?im)^## PySide6[-_]Essentials ') { throw "PySide6-Essentials package missing from license inventory" }
+          if ($index -notmatch '(?im)^## PySide6[-_]Addons ') { throw "PySide6-Addons package missing from license inventory" }
           if ($index -notmatch '(?im)^## shiboken6 ') { throw "shiboken6 package missing from license inventory" }
+          if (!(Test-Path build/THIRD_PARTY_LICENSES/Qt/LGPL-3.0-only.txt)) { throw "Qt LGPLv3 license text missing" }
       - name: Download and verify LGPL shared FFmpeg
         shell: pwsh
         env:
