@@ -9,6 +9,7 @@ import struct
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -31,9 +32,30 @@ class MediaError(RuntimeError):
 
 
 def ffmpeg_exe() -> str:
+    """Return the bundled LGPL shared FFmpeg for frozen builds.
+
+    Source checkouts may still use imageio-ffmpeg for local development, but a
+    frozen distribution must never fall back to its bundled binary because that
+    package's binary is GPL-licensed.
+    """
+    override = os.environ.get("DUBBER_FFMPEG_EXE")
+    root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+    candidates = [
+        Path(override) if override else None,
+        root / "ffmpeg" / "ffmpeg.exe",
+        root / "ffmpeg.exe",
+    ]
+    for candidate in candidates:
+        if candidate and candidate.is_file():
+            return str(candidate)
+    if getattr(sys, "frozen", False):
+        raise MediaError(
+            "Přibalený LGPL FFmpeg nebyl nalezen. Instalace je neúplná; "
+            "nainstalujte DUBBER znovu."
+        )
     exe = imageio_ffmpeg.get_ffmpeg_exe()
     if not exe or not Path(exe).exists():
-        raise MediaError("FFmpeg nebyl nalezen. Znovu nainstalujte balíček imageio-ffmpeg.")
+        raise MediaError("FFmpeg nebyl nalezen pro vývojové spuštění.")
     return exe
 
 
