@@ -2,7 +2,7 @@ name: Windows installer
 on:
   push:
     branches: [feature/workflow-redesign]
-    paths: ['.github/workflows/windows-installer.yml']
+    paths:\n      - '.github/workflows/**'\n      - 'dubber/**'\n      - 'tests/**'\n      - 'installer/**'\n      - 'tools/**'\n      - 'requirements*.txt'\n      - 'app.py'\n      - 'LICENSE'\n      - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
     inputs:
       publish_prerelease:
