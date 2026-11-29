@@ -52,11 +52,9 @@ def ffmpeg_exe() -> str:
             "Přibalený LGPL FFmpeg nebyl nalezen. Instalace je neúplná; "
             "nainstalujte DUBBER znovu."
         )
-    import imageio_ffmpeg
-
-    exe = imageio_ffmpeg.get_ffmpeg_exe()
+    exe = shutil.which("ffmpeg")
     if not exe or not Path(exe).exists():
-        raise MediaError("FFmpeg nebyl nalezen pro vývojové spuštění.")
+        raise MediaError("FFmpeg nebyl nalezen pro vývojové spuštění. Nastavte DUBBER_FFMPEG_EXE nebo PATH.")
     return exe
 
 
