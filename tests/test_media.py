@@ -373,6 +373,9 @@ def test_three_audio_mux_has_original_czech_and_mix_tracks(tmp_path: Path) -> No
     assert "Original" in info
     assert "Český dabing" in info
     assert "Český mix" in info
+    # FFmpeg reports streams in mux order; the mixed Czech track is default.
+    assert info.index("Český mix") < info.index("Original") < info.index("Český dabing")
+    assert "Stream #0:1" in info and "Stream #0:2" in info and "Stream #0:3" in info
 
 
 def test_natural_slowdown_is_bounded_and_never_speeds_up() -> None:
