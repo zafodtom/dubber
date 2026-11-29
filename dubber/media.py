@@ -20,8 +20,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
-import imageio_ffmpeg
-
 from .models import DubbingSegment
 
 LogFn = Callable[[str], None]
@@ -54,6 +52,8 @@ def ffmpeg_exe() -> str:
             "Přibalený LGPL FFmpeg nebyl nalezen. Instalace je neúplná; "
             "nainstalujte DUBBER znovu."
         )
+    import imageio_ffmpeg
+
     exe = imageio_ffmpeg.get_ffmpeg_exe()
     if not exe or not Path(exe).exists():
         raise MediaError("FFmpeg nebyl nalezen pro vývojové spuštění.")
