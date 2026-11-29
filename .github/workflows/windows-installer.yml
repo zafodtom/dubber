@@ -19,6 +19,11 @@ on:
         type: boolean
         required: false
         default: false
+      repair_release_checksum:
+        description: 'Add the missing SHA-256 asset to an existing release (e.g. v0.3.5)'
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -142,3 +147,36 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw "Release already exists; bump the version instead of replacing it." }
           gh release create $tag release/* --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "DUBBER $version (Development)" --notes "Development build. Unsigned Windows x64 installer."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  repair-release-checksum:
+    if: github.event_name == 'workflow_dispatch' && inputs.repair_release_checksum != ''
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download and publish checksum for existing release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.repair_release_checksum }}
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^v\\d+\\.\\d+\\.\\d+$') { throw "Invalid release tag" }
+          $version = $env:RELEASE_TAG.Substring(1)
+          $exeName = "DUBBER_Setup_$version.exe"
+          $checksumName = "$exeName.sha256"
+          $existing = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) { throw "Release not found" }
+          if ($existing -contains $checksumName) {
+            Write-Host "Checksum asset already exists; nothing to do."
+            exit 0
+          }
+          New-Item -ItemType Directory -Force repair | Out-Null
+          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern $exeName --dir repair
+          if ($LASTEXITCODE -ne 0) { throw "Could not download release installer" }
+          $exe = "repair/$exeName"
+          if (!(Test-Path $exe)) { throw "Installer asset missing" }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "repair/$checksumName" -Value $hash -NoNewline -Encoding ascii
+          gh release upload $env:RELEASE_TAG "repair/$checksumName" --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "Could not upload checksum asset" }
+          Write-Host "Published $checksumName with SHA-256 $hash"
