@@ -8,6 +8,11 @@ import threading
 import time
 from datetime import datetime, timedelta
 import traceback
+import shutil
+import uuid
+import webbrowser
+import sys
+import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
@@ -23,6 +28,10 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
+from .project_layout import discover_project
+from .guided_project import save_checkpoint, load_checkpoint, prepare_reading, publish_outputs, input_identity, READING, ORIGINAL
+from .voice_clip import VoiceClipDialog, extract_voice_clip
+from .updater import check_update, download_update
 from .pipeline import DubberPipeline
 from .tts_provider import GenerationCancelled
 from .moss import MossSession
@@ -53,6 +62,8 @@ class Worker(QObject):
     log = Signal(str)
     progress = Signal(int)
     prepared = Signal(object, str)
+    job_ready = Signal(object)
+    reading_progress = Signal(str)
     segments_updated = Signal(object)
     finished = Signal(object)
     failed = Signal(str)
@@ -79,6 +90,12 @@ class Worker(QObject):
     def cancel(self) -> None:
         self.cancel_event.set()
         self.log.emit("Požadavek na přerušení přijat; dokončené segmenty zůstanou v cache.")
+
+    def _reading_log(self, text):
+        if self.cancel_event.is_set():
+            raise GenerationCancelled("Překlad titulků přerušen.")
+        self.log.emit(text)
+        self.reading_progress.emit(text)
 
     @Slot()
     def run(self) -> None:
@@ -163,6 +180,11 @@ class Worker(QObject):
                 progress=self.progress.emit,
             )
 
+            if self.mode == "reading":
+                prepare_reading(p, pipe.ai, self._reading_log)
+                self.finished.emit({"utility": "reading_ready"})
+                return
+
             if self.mode in {"prepare", "full"}:
                 segments, instruction = pipe.prepare(
                     p["en_srt"],
@@ -172,7 +194,22 @@ class Worker(QObject):
                     en_vtt=p.get("en_vtt") or None,
                 )
                 if self.mode == "prepare":
-                    self.prepared.emit([asdict(s) for s in segments], instruction)
+                    if p.get("guided"):
+                        save_checkpoint(p, [asdict(s) for s in segments])
+                        out = Path(p["output_dir"])
+                        # New input identity invalidates prior reading subtitles.
+                        for name in (READING, ORIGINAL):
+                            (out / name).unlink(missing_ok=True)
+                        session = MossSession(profiles=XttsProfileStore().available(),
+                                              default_profile=p["xtts_profile"])
+                        summary = export_job(out / "dub_job.dubjob", segments, session,
+                                             TTSCache(), DubberPipeline._available_seconds)
+                        self.prepared.emit([asdict(s) for s in segments], instruction)
+                        self.job_ready.emit(summary)
+                        prepare_reading(p, pipe.ai, self._reading_log)
+                        self.finished.emit({"utility": "reading_ready"})
+                    else:
+                        self.prepared.emit([asdict(s) for s in segments], instruction)
                     return
                 limit = int(p.get("segment_limit") or 0)
                 if limit > 0:
@@ -203,6 +240,9 @@ class Worker(QObject):
                 reuse_cached_only=self.mode == "rebuild",
                 synthesize_only_ids=self.force_segment_ids if self.mode == "regenerate" else None,
             )
+            if p.get("guided") and self.mode == "rebuild":
+                result.update(publish_outputs(p, result))
+                save_checkpoint(p, [asdict(s) for s in segments], phase="complete")
             self.segments_updated.emit([asdict(s) for s in segments])
             self.finished.emit(result)
         except GenerationCancelled as exc:
@@ -264,12 +304,43 @@ class FileRow(QWidget):
         self.edit.setText(value or "")
 
 
+class UpdateWorker(QThread):
+    result = Signal(object)
+    error = Signal(str)
+    percent = Signal(int)
+
+    def __init__(self, development, update=None, parent=None):
+        super().__init__(parent)
+        self.development = development
+        self.update = update
+
+    def run(self):
+        try:
+            if self.update:
+                self.result.emit(str(download_update(self.update, progress=self.percent.emit)))
+            else:
+                self.result.emit(check_update(__version__, self.development))
+        except Exception as exc:
+            self.error.emit(str(exc))
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Dubber – český AI dabing")
         help_menu = self.menuBar().addMenu("Nápověda")
         help_menu.addAction("O aplikaci…", self._show_about)
+        help_menu.addAction("Zkontrolovat aktualizace…", lambda: self._check_updates(False))
+        self.update_channel = help_menu.addAction("Vývojové aktualizace")
+        self.update_channel.setCheckable(True)
+        self.update_channel.setChecked(True)
+        self.auto_update = help_menu.addAction("Kontrolovat aktualizace při spuštění")
+        self.auto_update.setCheckable(True)
+        self.auto_update.setChecked(True)
+        self._update_thread = None
+        self._downloaded_update = None
+        self.update_channel.toggled.connect(lambda _: self._save_settings())
+        self.auto_update.toggled.connect(lambda _: self._save_settings())
         self.resize(1260, 880)
         self.segments: list[dict] = []
         self._imported_scenario = False
@@ -281,10 +352,94 @@ class MainWindow(QMainWindow):
         self.queue_current_index: int | None = None
         self.profile_store = XttsProfileStore()
         self._xtts_error_active = False
+        self._guided_action = None
+        self._guide_ready = False
+        self._guide_export_after_prepare = False
+        self._guide_input_snapshot = None
+        self._guide_reading_ready = False
+        self._guide_cloud_ready = False
         self._build_ui()
         self._load_settings()
         self._refresh_profiles()
         self._refresh_xtts_status()
+        self._refresh_guide()
+        self.tabs.setCurrentWidget(self.guide_tab)
+        if self.auto_update.isChecked():
+            QTimer.singleShot(2000, lambda: self._check_updates(True))
+
+    def _check_updates(self, silent=False):
+        if self._update_thread is not None:
+            return
+        self._update_silent = silent
+        self._update_thread = UpdateWorker(self.update_channel.isChecked(), parent=self)
+        self._update_thread.result.connect(self._update_found)
+        self._update_thread.error.connect(self._update_error)
+        self._update_thread.finished.connect(self._update_done)
+        self._update_thread.start()
+
+    @Slot(object)
+    def _update_found(self, update):
+        if not update:
+            if not self._update_silent:
+                QMessageBox.information(self, APP_NAME, f"Verze {__version__} je aktuální.")
+            return
+        self._offered_update = update
+        self._log(f"Nová verze DUBBER {update['version']} je dostupná.")
+        if self.thread is not None or self.queue_active:
+            return
+        answer = QMessageBox.question(self, APP_NAME,
+            f"Nová verze {update['version']} ({'vývojová' if update['prerelease'] else 'stabilní'}) je dostupná.\n"
+            f"Velikost: {update['size']/1024**2:.1f} MB.\n\nStáhnout aktualizaci?")
+        if answer == QMessageBox.StandardButton.Yes:
+            self._pending_update = update
+
+    @Slot()
+    def _update_done(self):
+        old = self._update_thread
+        self._update_thread = None
+        old.deleteLater()
+        pending = getattr(self, "_pending_update", None)
+        if pending:
+            self._pending_update = None
+            self._update_silent = False
+            self._update_thread = UpdateWorker(False, update=pending, parent=self)
+            self._update_thread.result.connect(self._update_downloaded)
+            self._update_thread.error.connect(self._update_error)
+            self._update_thread.percent.connect(lambda p: self.status.setText(f"Stahuji aktualizaci: {p} %"))
+            self._update_thread.finished.connect(self._update_done)
+            self._update_thread.start()
+        elif self._downloaded_update:
+            QTimer.singleShot(0, self._install_downloaded_update)
+
+    @Slot(str)
+    def _update_error(self, detail):
+        self._log("Aktualizace: " + detail)
+        if not self._update_silent:
+            QMessageBox.warning(self, APP_NAME, detail)
+
+    @Slot(object)
+    def _update_downloaded(self, path):
+        self._downloaded_update = path
+        self._log("Instalátor stažen a ověřen pomocí SHA-256.")
+
+    def _install_downloaded_update(self):
+        if not self._downloaded_update:
+            return
+        path = self._downloaded_update
+        self._downloaded_update = None
+        if self.thread is not None or self.queue_active or self.segments or not getattr(sys, "frozen", False):
+            QMessageBox.information(self, APP_NAME,
+                "Instalátor je připraven. Kvůli otevřenému projektu nebo vývojovému režimu jej spusťte ručně po ukončení aplikace:\n" + path)
+            return
+        if QMessageBox.question(self, APP_NAME, "Instalátor ověřen. Ukončit DUBBER a spustit aktualizaci?") != QMessageBox.StandardButton.Yes:
+            self._log("Stažený instalátor: " + path)
+            return
+        try:
+            self._save_settings()
+            subprocess.Popen([path], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.close()
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
 
     def _show_about(self) -> None:
         """Product information and developer attribution following the Trimenor About guide."""
@@ -343,6 +498,9 @@ class MainWindow(QMainWindow):
         self.tr_en = FileRow("file", "Transcript (*.docx *.txt);;Všechny soubory (*)", optional=True)
         self.tr_cz = FileRow("file", "Transcript (*.docx *.txt);;Všechny soubory (*)", optional=True)
         self.output = FileRow("dir", "", optional=False)
+        self.project_open_btn = QPushButton("Otevřít projektovou složku…")
+        self.project_open_btn.clicked.connect(self._open_project_folder)
+        form.addRow("Projekt", self.project_open_btn)
         form.addRow("Video *", self.video)
         form.addRow("České SRT (preferované)", self.cz_srt)
         form.addRow("Descript EN VTT (přesnější časování)", self.en_vtt)
@@ -673,6 +831,323 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.progress)
         self.status = QLabel("Připraveno.")
         outer.addWidget(self.status)
+        self._build_guide()
+        self.tabs.currentChanged.connect(lambda _: self._guide_visibility())
+        self._advanced_controls = [self.prepare_btn, self.render_btn, self.rebuild_btn, self.repair_btn, self.full_btn, self.cloud_export_btn, self.cloud_import_btn]
+        self._guide_visibility()
+
+    def _build_guide(self):
+        self.guide_tab = QWidget()
+        lay = QVBoxLayout(self.guide_tab)
+        heading = QLabel("DUBBER • Průvodce dabingem")
+        heading.setStyleSheet("font-size: 24px; font-weight: bold; padding: 12px;")
+        lay.addWidget(heading)
+        intro = QLabel("1. Projekt a hlas  →  2. Příprava zakázky  →  3. Kaggle  →  4. Hotové video")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        self.guide_project_btn = QPushButton("1. Otevřít projektovou složku…")
+        self.guide_project_btn.clicked.connect(self._guide_open)
+        lay.addWidget(self.guide_project_btn)
+        self.guide_inputs = QLabel("Vyberte složku s podklady v Input.")
+        self.guide_inputs.setWordWrap(True)
+        lay.addWidget(self.guide_inputs)
+        form = QFormLayout()
+        self.guide_voice = QComboBox()
+        self.guide_voice.currentTextChanged.connect(self._guide_voice_changed)
+        form.addRow("Hlas", self.guide_voice)
+        self.guide_clip_btn = QPushButton("Vybrat hlas přímo z videa…")
+        self.guide_clip_btn.clicked.connect(self._guide_voice_clip)
+        form.addRow("", self.guide_clip_btn)
+        lay.addLayout(form)
+        self.guide_prepare_btn = QPushButton("2. Připravit český scénář a Kaggle zakázku")
+        self.guide_prepare_btn.clicked.connect(self._guide_prepare)
+        lay.addWidget(self.guide_prepare_btn)
+        self.guide_wait = QLabel("Nahrajte pouze dub_job.dubjob do stálého soukromého datasetu, obnovte jeho verzi a spusťte notebook. Soubor .local.json zůstává na PC.")
+        self.guide_wait.setWordWrap(True)
+        lay.addWidget(self.guide_wait)
+        self.guide_kaggle_btn = QPushButton("Otevřít Kaggle")
+        self.guide_kaggle_btn.clicked.connect(lambda: webbrowser.open("https://www.kaggle.com/code"))
+        self.guide_folder_btn = QPushButton("Otevřít Output")
+        self.guide_folder_btn.clicked.connect(self._guide_open_output)
+        lay.addWidget(self.guide_kaggle_btn)
+        lay.addWidget(self.guide_folder_btn)
+        self.guide_import_btn = QPushButton("3. Načíst výsledek z Kaggle a dokončit")
+        self.guide_import_btn.clicked.connect(self._guide_import)
+        lay.addWidget(self.guide_import_btn)
+        self.guide_finish_btn = QPushButton("4. Dokončit pouze z cache")
+        self.guide_finish_btn.clicked.connect(self._guide_finish)
+        lay.addWidget(self.guide_finish_btn)
+        self.guide_reading_status = QLabel("Čtenářské titulky: nepřipraveny")
+        self.guide_reading_status.setWordWrap(True)
+        lay.addWidget(self.guide_reading_status)
+        self.guide_cloud_status = QLabel("Kaggle: čeká na zakázku")
+        self.guide_cloud_status.setWordWrap(True)
+        lay.addWidget(self.guide_cloud_status)
+        self.guide_status = QLabel("")
+        self.guide_status.setWordWrap(True)
+        lay.addWidget(self.guide_status)
+        advanced = QPushButton("Pokročilé nastavení a ruční podklady")
+        advanced.clicked.connect(lambda: self.tabs.setCurrentIndex(0))
+        lay.addWidget(advanced)
+        lay.addStretch(1)
+        self.tabs.addTab(self.guide_tab, "Průvodce")
+        for field in (self.video, self.en_srt, self.en_vtt, self.cz_srt, self.tr_en, self.tr_cz, self.output):
+            field.changed.connect(self._refresh_guide)
+        self.xtts_profile.currentTextChanged.connect(lambda _: self._refresh_guide())
+
+    def _guide_visibility(self):
+        guided = self.tabs.currentWidget() is self.guide_tab
+        for widget in getattr(self, "_advanced_controls", []):
+            widget.setVisible(not guided)
+
+    def _refresh_guide(self):
+        if not hasattr(self, "guide_inputs"):
+            return
+        wanted = self.xtts_profile.currentText()
+        profiles = self.profile_store.available()
+        self.guide_voice.blockSignals(True)
+        self.guide_voice.clear()
+        self.guide_voice.addItems(sorted(name for name, p in profiles.items() if p.reference_wav and Path(p.reference_wav).is_file() and not p.builtin_speaker))
+        self.guide_voice.setCurrentIndex(self.guide_voice.findText(wanted))
+        self.guide_voice.blockSignals(False)
+        fields = (("Video",self.video),("EN SRT",self.en_srt),("EN VTT",self.en_vtt),
+                  ("CZ SRT",self.cz_srt),("EN přepis",self.tr_en),("CZ přepis",self.tr_cz))
+        self.guide_inputs.setText("\n".join(f"{name}: {Path(field.text()).name if field.text() else '—'}" for name,field in fields)
+                                  + "\nOutput: " + self.output.text())
+
+    def _guide_voice_changed(self, name):
+        if name:
+            self.xtts_profile.setCurrentText(name)
+
+    def _guide_open(self):
+        folder = QFileDialog.getExistingDirectory(self, "Vyberte projekt nebo Input",
+                                                  str(Path(self.output.text()).parent) if self.output.text() else "")
+        if not folder or not self._apply_project_folder(folder):
+            return
+        self.tabs.setCurrentWidget(self.guide_tab)
+        self._guide_ready = False
+        self._guide_input_snapshot = None
+        try:
+            state = load_checkpoint(self._params())
+            if state:
+                self._fill_table(state["segments"])
+                idx = self.xtts_profile.findText(state.get("profile", ""))
+                if idx >= 0:
+                    self.xtts_profile.setCurrentIndex(idx)
+                self._imported_scenario = True
+                self._guide_ready = True
+                self._guide_reading_ready = all((Path(self.output.text()) / name).is_file() for name in (READING, ORIGINAL))
+                self.guide_reading_status.setText("Čtenářské titulky: " + ("hotovo" if self._guide_reading_ready else "nepřipraveny"))
+                self._guide_input_snapshot = state["inputs"]
+                self.guide_status.setText("Rozpracovaný scénář obnoven. Pokračujte exportem nebo importem.")
+            else:
+                self.guide_status.setText("Nový projekt – vyberte hlas a připravte zakázku.")
+        except Exception as exc:
+            self._log(f"Obnovení projektu: {exc}")
+            self.guide_status.setText("Scénář nelze obnovit; připravte jej znovu.")
+        self._refresh_guide()
+
+    def _guide_open_output(self):
+        if self.output.text() and Path(self.output.text()).is_dir():
+            os.startfile(str(Path(self.output.text())))
+        else:
+            QMessageBox.information(self, APP_NAME, "Nejdříve otevřete projekt.")
+
+    def _guide_voice_clip(self):
+        if not self.video.text():
+            QMessageBox.warning(self, APP_NAME, "Nejprve vyberte video.")
+            return
+        try:
+            dialog = VoiceClipDialog(self.video.text(), self)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            name = dialog.name.text().strip()
+            if not name or name in self.profile_store.available():
+                raise ValueError("Zadejte nový, jedinečný název hlasu.")
+            directory = (Path(self.xtts_home.text() or default_xtts_home()) / "voices"
+                         if dialog.persist.isChecked() else Path(self.output.text()) / "voices")
+            if not dialog.persist.isChecked() and not self.output.text():
+                raise ValueError("Nejprve vyberte projekt.")
+            dst = directory / (uuid.uuid4().hex + ".wav")
+            extract_voice_clip(self.video.text(), dst, dialog.start.value(), dialog.duration.value())
+            # Both modes register a local profile so existing workers can resolve it.
+            # The unchecked mode stores the actual WAV only in the project Output.
+            self.profile_store.upsert(XttsVoiceProfile(name=name, reference_wav=str(dst.resolve())))
+            self._refresh_profiles()
+            self.xtts_profile.setCurrentText(name)
+            self._refresh_guide()
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+
+    def _guide_params(self):
+        p = self._params()
+        video = Path(p["video"])
+        out = Path(p["output_dir"])
+        if not p["video"] or not p["output_dir"] or not video.is_file():
+            raise ValueError("Nejdříve načtěte projektové video.")
+        if out.name.casefold() != "output" or video.parent.name.casefold() != "input" or video.parent.parent.resolve() != out.parent.resolve():
+            raise ValueError("Průvodce vyžaduje složky Input a Output stejného projektu.")
+        if not p["en_srt"] and not p["en_vtt"]:
+            raise ValueError("Pro finální originální titulky je potřeba EN SRT nebo VTT.")
+        name = self.guide_voice.currentText()
+        if not name:
+            raise ValueError("Vyberte hlas s referenční WAV.")
+        self.xtts_profile.setCurrentText(name)
+        self.tts_provider.setCurrentIndex(self.tts_provider.findData("moss"))
+        self.segment_limit.setValue(0)
+        self.cache_enabled.setChecked(True)
+        p = self._params()
+        p.update(guided=True, only_final_video=False)
+        return p
+
+    def _guide_prepare(self):
+        try:
+            p = self._guide_params()
+            if not self._validate_params(p, "prepare"):
+                return
+            state = load_checkpoint(p)
+            if self.segments and self._guide_ready and state:
+                self._guide_export()
+                return
+            self._guide_ready = False
+            self._guide_reading_ready = False
+            self._guide_cloud_ready = False
+            self.guide_reading_status.setText("Čtenářské titulky: čekají na scénář")
+            self.guide_cloud_status.setText("Kaggle: připravuji scénář")
+            self._guide_export_after_prepare = False
+            self._guided_action = "prepare"
+            self._start_worker("prepare", p)
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+
+    def _guide_export(self):
+        p = self._guide_params()
+        if not self._guide_ready or self._guide_input_snapshot != input_identity(p):
+            raise ValueError("Vstupy se změnily. Připravte scénář znovu.")
+        out = Path(p["output_dir"])
+        save_checkpoint(p, self._table_to_segments())
+        summary = export_job(out / "dub_job.dubjob", *self._cloud_context())
+        self._log(f"Kaggle: exportováno {summary['exported']}, v cache {summary['skipped']}.")
+        self._on_job_ready(summary)
+        if not self._guide_reading_ready:
+            self._guided_action = "reading"
+            self._start_worker("reading", p)
+        elif self._guide_cloud_ready:
+            self._guide_finish()
+
+    @Slot(object)
+    def _on_job_ready(self, summary):
+        self._guide_cloud_ready = not bool(summary["exported"])
+        if summary["exported"]:
+            self.guide_cloud_status.setText(f"Kaggle: {summary['exported']} replik připraveno – čeká na import.")
+            self.guide_status.setText("Zakázka je připravena. Nahrajte dub_job.dubjob do Kaggle.")
+            self.tabs.setCurrentWidget(self.guide_tab)
+            # Non-modal notification: translation continues in the worker.
+            self._job_notice = QMessageBox(QMessageBox.Icon.Information, APP_NAME,
+                "Kaggle zakázka je připravena. Můžete ji nahrát; překlad titulků probíhá nezávisle.",
+                QMessageBox.StandardButton.Ok, self)
+            self._job_notice.setModal(False)
+            self._job_notice.show()
+        else:
+            self.guide_cloud_status.setText("Kaggle: všechny repliky jsou v cache.")
+        if not self._guide_reading_ready:
+            self.guide_reading_status.setText("Čtenářské titulky: překládám…")
+            self.progress.setRange(0, 0)
+
+    @Slot(str)
+    def _on_reading_progress(self, text):
+        self.guide_reading_status.setText(text)
+        match = re.search(r"dávka (\d+)/(\d+)", text)
+        if match:
+            self.progress.setRange(0, int(match.group(2)))
+            self.progress.setValue(max(0, int(match.group(1))-1))
+
+    def _guide_import(self):
+        try:
+            p = self._guide_params()
+            if not self._guide_ready or self._guide_input_snapshot != input_identity(p):
+                raise ValueError("Vstupy se změnily nebo chybí scénář. Připravte zakázku znovu.")
+            out = Path(p["output_dir"])
+            job = out / "dub_job.dubjob"
+            if not job.is_file():
+                raise ValueError("Nejdříve připravte zakázku.")
+            filename, _ = QFileDialog.getOpenFileName(self, "Výsledek Kaggle", str(out), "Výsledek (*.zip *.dubresult)")
+            if not filename:
+                return
+            context = self._cloud_context()
+            summary = import_result(job, filename, *context)
+            # Archive result before replacing the input package during repair.
+            archive = out / Path(filename).name
+            if Path(filename).resolve() != archive.resolve():
+                shutil.copy2(filename, archive)
+            self._log(f"Kaggle: import {summary['imported']}, přeskočeno {summary['skipped']}, chybné {summary['failed']}.")
+            if summary["failed"] or summary["skipped"]:
+                self._guide_export()
+            else:
+                self._guide_finish()
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+
+    def _guide_finish(self):
+        try:
+            p = self._guide_params()
+            if not self.segments or not self._guide_ready or self._guide_input_snapshot != input_identity(p):
+                raise ValueError("Nejdřív připravte scénář a čtenářské titulky.")
+            if not self._guide_reading_ready:
+                self._guide_cloud_ready = True
+                self._guided_action = "reading"
+                self._start_worker("reading", p)
+                return
+            if not self._validate_params(p, "rebuild"):
+                return
+            state = load_checkpoint(p)
+            if state is None:
+                raise ValueError("Vstupy se změnily. Připravte scénář znovu.")
+            save_checkpoint(p, self._table_to_segments())
+            self._guided_action = "finish"
+            self._start_worker("rebuild", p, segments=self._table_to_segments())
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+
+    def _open_project_folder(self) -> None:
+        if (self.thread and self.thread.isRunning()) or self.queue_active:
+            return
+        start = str(Path(self.output.text()).parent) if self.output.text() else ""
+        folder = QFileDialog.getExistingDirectory(self, "Vyberte projekt nebo Input", start)
+        if folder:
+            self._apply_project_folder(folder)
+
+    def _apply_project_folder(self, folder: str) -> bool:
+        try:
+            project = discover_project(folder)
+            if self.segments and QMessageBox.question(
+                self, APP_NAME, "Načtením projektu se vymaže aktuální scénář z okna. Pokračovat?"
+            ) != QMessageBox.StandardButton.Yes:
+                return False
+            project.output_dir.mkdir(parents=True, exist_ok=True)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return False
+        for key in ("video", "en_srt", "en_vtt", "cz_srt", "tr_en", "tr_cz"):
+            getattr(self, key).setText(str(project.files[key]) if key in project.files else "")
+        self.output.setText(str(project.output_dir))
+        self._guide_ready = False
+        self._guide_input_snapshot = None
+        self._guide_reading_ready = False
+        self._guide_cloud_ready = False
+        self.guide_reading_status.setText("Čtenářské titulky: nepřipraveny")
+        self.guide_cloud_status.setText("Kaggle: čeká na zakázku")
+        self._fill_table([])
+        self._imported_scenario = False
+        self._log(f"Projekt: {project.root}")
+        if project.ambiguous:
+            details = "\n".join(f"{key}: " + ", ".join(p.name for p in paths)
+                                for key, paths in project.ambiguous.items())
+            QMessageBox.warning(self, APP_NAME, "Více možných podkladů; vyberte ručně:\n" + details)
+        if "video" not in project.files and "video" not in project.ambiguous:
+            QMessageBox.warning(self, APP_NAME, "Ve složce Input nebylo nalezeno video.")
+        self.tabs.setCurrentIndex(0)
+        return True
 
     def _load_settings(self) -> None:
         try:
@@ -680,6 +1155,12 @@ class MainWindow(QMainWindow):
         except Exception:
             data = {}
 
+        self.update_channel.blockSignals(True)
+        self.auto_update.blockSignals(True)
+        self.update_channel.setChecked(bool(data.get("development_updates", True)))
+        self.auto_update.setChecked(bool(data.get("auto_update", True)))
+        self.update_channel.blockSignals(False)
+        self.auto_update.blockSignals(False)
         self.output.setText(data.get("output", ""))
         self.only_final_video.setChecked(bool(data.get("only_final_video", True)))
         self.segment_limit.setValue(int(data.get("segment_limit", 0)))
@@ -718,6 +1199,8 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self) -> None:
         data = {
+            "development_updates": self.update_channel.isChecked(),
+            "auto_update": self.auto_update.isChecked(),
             "output": self.output.text(),
             "only_final_video": self.only_final_video.isChecked(),
             "segment_limit": self.segment_limit.value(),
@@ -982,6 +1465,7 @@ class MainWindow(QMainWindow):
         if wanted:
             self.xtts_profile.setCurrentText(wanted)
         self.xtts_profile.blockSignals(False)
+        self._refresh_guide()
 
         if hasattr(self, "table") and self.table.rowCount():
             self._fill_table(self.segments)
@@ -1204,7 +1688,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_NAME, "Nejdřív připravte český scénář.")
             return
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Uložit český scénář", "", "Dubber scénář (*.json)"
+            self, "Uložit český scénář", str(Path(self.output.text() or ".") / "scenario.json"), "Dubber scénář (*.json)"
         )
         if not filename:
             return
@@ -1216,7 +1700,7 @@ class MainWindow(QMainWindow):
 
     def _load_scenario(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Načíst český scénář nebo projekt", "", "Dubber JSON (*.json)"
+            self, "Načíst český scénář nebo projekt", self.output.text(), "Dubber JSON (*.json)"
         )
         if not filename:
             return
@@ -1268,7 +1752,7 @@ class MainWindow(QMainWindow):
         try:
             context = self._cloud_context()
             path, _ = QFileDialog.getSaveFileName(
-                self, "Export Kaggle zakázky", "dub_job.dubjob", "DUBBER zakázka (*.dubjob)")
+                self, "Export Kaggle zakázky", str(Path(self.output.text() or ".") / "dub_job.dubjob"), "DUBBER zakázka (*.dubjob)")
             if not path:
                 return
             if not path.lower().endswith(".dubjob"):
@@ -1288,7 +1772,7 @@ class MainWindow(QMainWindow):
         try:
             context = self._cloud_context()
             job, _ = QFileDialog.getOpenFileName(
-                self, "Vyberte původní zakázku", "", "DUBBER zakázka (*.dubjob *.zip)")
+                self, "Vyberte původní zakázku", str(Path(self.output.text() or ".") / "dub_job.dubjob"), "DUBBER zakázka (*.dubjob *.zip)")
             if not job:
                 return
             result, _ = QFileDialog.getOpenFileName(
@@ -1413,6 +1897,8 @@ class MainWindow(QMainWindow):
         self.worker.log.connect(self._log)
         self.worker.progress.connect(self.progress.setValue)
         self.worker.prepared.connect(self._on_prepared)
+        self.worker.job_ready.connect(self._on_job_ready)
+        self.worker.reading_progress.connect(self._on_reading_progress)
         self.worker.segments_updated.connect(self._on_segments_updated)
         self.worker.finished.connect(self._on_finished)
         self.worker.failed.connect(self._on_failed)
@@ -1433,6 +1919,10 @@ class MainWindow(QMainWindow):
             self._imported_scenario = False
             self._fill_table(list(segments))
             self._log(f"Scénář připraven: {len(self.segments)} segmentů.")
+            if self._guided_action == "prepare":
+                self._guide_ready = True
+                self._guide_input_snapshot = input_identity(self.worker.params)
+                self._guide_export_after_prepare = False
         else:
             self._log(f"Fronta: scénář připraven ({len(list(segments))} segmentů).")
 
@@ -1445,6 +1935,12 @@ class MainWindow(QMainWindow):
     def _on_finished(self, result: object) -> None:
         files = dict(result)
         utility = files.get("utility")
+        if utility == "reading_ready":
+            self._guide_reading_ready = True
+            self.guide_reading_status.setText("Čtenářské titulky: hotovo")
+            self.progress.setRange(0, 100)
+            self.progress.setValue(100)
+            return
         if utility in {"xtts_status", "xtts_install"}:
             self.xtts_status.setText(f"{files.get('state', '')} — {files.get('message', '')}")
             self._log(f"XTTS: {files.get('message', '')}")
@@ -1487,6 +1983,8 @@ class MainWindow(QMainWindow):
 
         text = "\n".join(f"{k}: {v}" for k, v in files.items())
         self._log("Výstupy:\n" + text)
+        if self._guided_action == "finish":
+            self.guide_status.setText("Dabing dokončen. Tři finální soubory jsou v kořeni projektu.")
 
         if self.queue_current_index is not None:
             idx = self.queue_current_index
@@ -1508,6 +2006,8 @@ class MainWindow(QMainWindow):
             self._xtts_error_active = True
             self.xtts_status.setText("chyba — podrobnosti v logu")
         self._log(detail)
+        if self._guided_action in {"prepare", "reading"}:
+            self.guide_reading_status.setText("Čtenářské titulky: příprava nedokončena")
         if self.queue_current_index is not None:
             idx = self.queue_current_index
             if 0 <= idx < len(self.queue_jobs):
@@ -1545,6 +2045,8 @@ class MainWindow(QMainWindow):
     @Slot()
     def _thread_done(self) -> None:
         was_queue = self.queue_current_index is not None
+        guided_action = self._guided_action
+        self._guided_action = None
         self.progress.setRange(0, 100)
         self.worker = None
         self.thread = None
@@ -1569,15 +2071,30 @@ class MainWindow(QMainWindow):
 
         self._set_busy(False)
         self._queue_refresh_table()
+        if guided_action:
+            self.tabs.setCurrentWidget(self.guide_tab)
+            if guided_action in {"prepare", "reading"}:
+                if self._guide_reading_ready and self._guide_cloud_ready:
+                    QTimer.singleShot(0, self._guide_finish)
+                elif self._guide_reading_ready:
+                    self.guide_status.setText("Čtenářské titulky hotové. Čekám na výsledek Kaggle.")
+                    self.progress.setValue(100)
+                else:
+                    self.guide_reading_status.setText("Čtenářské titulky: nedokončeno; lze pokračovat přípravou.")
+                    self.progress.setValue(0)
 
     def _set_busy(self, busy: bool) -> None:
         for w in (
             self.prepare_btn, self.render_btn, self.rebuild_btn, self.repair_btn, self.full_btn, self.regen_btn,
-            self.cloud_export_btn, self.cloud_import_btn,
+            self.cloud_export_btn, self.cloud_import_btn, self.project_open_btn,
+            self.guide_project_btn, self.guide_clip_btn, self.guide_prepare_btn,
+            self.guide_import_btn, self.guide_finish_btn, self.guide_voice,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
             self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
         ):
             w.setEnabled(not busy)
+        for field in (self.video, self.en_srt, self.en_vtt, self.cz_srt, self.tr_en, self.tr_cz, self.output, self.xtts_profile, self.tts_provider, self.table, self.load_scenario_btn):
+            field.setEnabled(not busy)
         self.cancel_btn.setEnabled(busy)
         if hasattr(self, "queue_start_btn"):
             self.queue_add_btn.setEnabled(not busy and not self.queue_active)
@@ -1596,6 +2113,10 @@ class MainWindow(QMainWindow):
         self.status.setText(first[:180])
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if self._update_thread is not None:
+            QMessageBox.information(self, APP_NAME, "Probíhá kontrola nebo stahování aktualizace.")
+            event.ignore()
+            return
         if self.thread and self.thread.isRunning():
             QMessageBox.warning(self, APP_NAME, "Probíhá zpracování. Nejprve jej přerušte nebo nechte dokončit.")
             event.ignore()

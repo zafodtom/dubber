@@ -373,6 +373,9 @@ def test_three_audio_mux_has_original_czech_and_mix_tracks(tmp_path: Path) -> No
     assert "Original" in info
     assert "Český dabing" in info
     assert "Český mix" in info
+    # FFmpeg reports streams in mux order; the mixed Czech track is default.
+    assert info.index("Český mix") < info.index("Original") < info.index("Český dabing")
+    assert "Stream #0:1" in info and "Stream #0:2" in info and "Stream #0:3" in info
 
 
 def test_natural_slowdown_is_bounded_and_never_speeds_up() -> None:
@@ -387,3 +390,61 @@ def test_relative_dialogue_gains_uses_median_and_clamps_outliers():
     assert relative_dialogue_gains([-24.0, -30.0, -36.0, None]) == [-4.0, 0.0, 4.0, 0.0]
     assert relative_dialogue_gains([None, None]) == [0.0, 0.0]
 
+
+
+def test_mix_many_disjoint_windows(tmp_path):
+    """Regression: a single 169-term enable expression failed on Windows FFmpeg."""
+    source = tmp_path / "source.wav"
+    dub = tmp_path / "silence.wav"
+    result = tmp_path / "mix.wav"
+    rate = 24000
+    seconds = 70
+    with wave.open(str(source), "wb") as w:
+        w.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        w.writeframes(struct.pack("<h", 5000) * rate * seconds)
+    with wave.open(str(dub), "wb") as w:
+        w.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        w.writeframes(b"\0\0" * rate * seconds)
+    segments = [DubbingSegment(id=str(i), start=i*.4, end=i*.4+.2,
+                               source_text="test", czech_text="test")
+                for i in range(169)]
+    build_mixed_track(source, dub, segments, result)
+    assert abs(wav_duration(result)-seconds) < .1
+    with wave.open(str(result), "rb") as w:
+        def mean_abs(time):
+            w.setpos(int(time*w.getframerate()))
+            data = w.readframes(int(.035*w.getframerate()))
+            samples = struct.unpack("<" + "h"*(len(data)//2), data)
+            return sum(abs(x) for x in samples)/len(samples)
+        # Compare inside/outside windows far into later filter groups.
+        for i in (4, 50, 120, 168):
+            quiet = mean_abs(i*.4+.08)
+            normal = mean_abs(i*.4+.28)
+            assert normal > 1000
+            assert .07 < quiet/normal < .14
+
+
+def test_dub_track_631_inputs_with_long_paths(tmp_path):
+    from dubber.media import build_dub_track
+    directory = tmp_path / ("long_project_" + "x"*80)
+    directory.mkdir()
+    clip = directory / "reference_voice.wav"
+    rate = 24000
+    with wave.open(str(clip), "wb") as w:
+        w.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        w.writeframes(struct.pack("<h", 2000) * (rate//10))
+    segments = [DubbingSegment(id=str(i), start=i*.15, end=i*.15+.1,
+                 source_text="test", czech_text="test", audio_path=str(clip))
+                for i in range(631)]
+    target = tmp_path / "long_dub.wav"
+    build_dub_track(segments, target)
+    assert abs(wav_duration(target) - (630*.15+.1)) < .05
+    with wave.open(str(target), "rb") as w:
+        for i in (0, 31, 32, 63, 64, 300, 630):
+            w.setpos(round((i*.15+.04)*w.getframerate()))
+            data = w.readframes(20)
+            samples = struct.unpack("<"+"h"*(len(data)//2), data)
+            assert all(1900 <= value <= 2100 for value in samples)
+            w.setpos(round((i*.15+.12)*w.getframerate())) if i < 630 else None
+            if i < 630:
+                assert not any(w.readframes(20))

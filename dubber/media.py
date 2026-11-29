@@ -2,22 +2,23 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import queue
 import re
 import struct
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
 import wave
 from collections import deque
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable
-
-import imageio_ffmpeg
 
 from .models import DubbingSegment
 
@@ -29,10 +30,43 @@ class MediaError(RuntimeError):
 
 
 def ffmpeg_exe() -> str:
-    exe = imageio_ffmpeg.get_ffmpeg_exe()
+    """Return the bundled LGPL shared FFmpeg for frozen builds.
+
+    Source checkouts may still use imageio-ffmpeg for local development, but a
+    frozen distribution must never fall back to its bundled binary because that
+    package's binary is GPL-licensed.
+    """
+    override = os.environ.get("DUBBER_FFMPEG_EXE")
+    root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+    candidates = [
+        Path(override) if override else None,
+        root / "_internal" / "ffmpeg" / "ffmpeg.exe",
+        root / "ffmpeg" / "ffmpeg.exe",
+        root / "ffmpeg.exe",
+    ]
+    for candidate in candidates:
+        if candidate and candidate.is_file():
+            return str(candidate)
+    if getattr(sys, "frozen", False):
+        raise MediaError(
+            "Přibalený LGPL FFmpeg nebyl nalezen. Instalace je neúplná; "
+            "nainstalujte DUBBER znovu."
+        )
+    exe = shutil.which("ffmpeg")
     if not exe or not Path(exe).exists():
-        raise MediaError("FFmpeg nebyl nalezen. Znovu nainstalujte balíček imageio-ffmpeg.")
+        raise MediaError("FFmpeg nebyl nalezen pro vývojové spuštění. Nastavte DUBBER_FFMPEG_EXE nebo PATH.")
     return exe
+
+
+@lru_cache(maxsize=4)
+def _filter_script_option(exe: str) -> str:
+    """FFmpeg 8 removed -filter_complex_script; retain compatibility with older builds."""
+    proc = subprocess.run([exe, "-hide_banner", "-h", "full"],
+                          capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0, text=True, encoding="utf-8",
+                          errors="replace", timeout=30)
+    help_text = (proc.stdout or "") + (proc.stderr or "")
+    return "-filter_complex_script" if re.search(r"(?m)^\s*-filter_complex_script\s", help_text) else "-/filter_complex"
 
 
 def _run(args: list[str], timeout_seconds: int = 1800) -> None:
@@ -41,6 +75,7 @@ def _run(args: list[str], timeout_seconds: int = 1800) -> None:
         proc = subprocess.run(
             cmd,
             capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -62,6 +97,7 @@ def _capture(args: list[str], timeout_seconds: int = 1800) -> tuple[str, str]:
         proc = subprocess.run(
             cmd,
             capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -105,6 +141,7 @@ def _run_live(
     try:
         proc = subprocess.Popen(
             cmd,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -189,7 +226,8 @@ def source_video_duration(video: str | Path) -> float:
     """Read the source container duration without decoding the source video."""
     probe = subprocess.run(
         [ffmpeg_exe(), "-hide_banner", "-i", str(video)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0, text=True, encoding="utf-8", errors="replace",
         timeout=30,
     )
     match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)",
@@ -609,7 +647,7 @@ def extract_speech_windows(
     try:
         _run([
             "-i", str(source),
-            "-filter_complex_script", str(script),
+            _filter_script_option(ffmpeg_exe()), str(script),
             "-map", "[out]",
             "-ac", "1",
             "-ar", "24000",
@@ -717,30 +755,44 @@ def build_mixed_track(
 
     duck_linear = 10.0 ** (float(original_duck_db) / 20.0)
     dub_linear = 10.0 ** (float(dub_gain_db) / 20.0)
-    expr = "+".join(
-        f"between(t,{max(0.0, s.start):.6f},{max(s.start, s.end):.6f})"
-        for s in active
-    )
+    # Union overlapping windows so ducking is never applied twice.
+    windows = []
+    for start, end in sorted((max(0.0, s.start), max(s.start, s.end)) for s in active):
+        if windows and start <= windows[-1][1]:
+            windows[-1] = (windows[-1][0], max(end, windows[-1][1]))
+        else:
+            windows.append((start, end))
+    # Bound expression depth; one serial volume filter per disjoint group.
+    # A balanced or chunked graph also avoids Windows command-line limits
+    # when passed via a filter-script file.
+    groups = [windows[i:i+24] for i in range(0, len(windows), 24)]
+    filters = []
+    previous = "[0:a:0]"
+    for i, group in enumerate(groups):
+        expr = "+".join(f"between(t,{start:.6f},{end:.6f})" for start, end in group)
+        label = f"[duck{i}]"
+        filters.append(f"{previous}volume={duck_linear:.8f}:enable='{expr}'{label}")
+        previous = label
+    filters.extend([
+        f"[1:a:0]volume={dub_linear:.8f}[dubmix]",
+        f"{previous}[dubmix]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891251[mix]",
+    ])
     log(
-        f"MIX: v SRT řečových oknech tlumím originál o {abs(original_duck_db):.1f} dB "
-        f"a český hlas přidávám {dub_gain_db:+.1f} dB; mimo okna zůstává originál beze změny."
+        f"MIX: {len(windows)} sjednocených řečových oken, {len(groups)} skupin. "
+        f"Originál {original_duck_db:+.1f} dB v řeči, CZ {dub_gain_db:+.1f} dB."
     )
-    _run_live([
-        "-i", str(video),
-        "-i", str(dub_wav),
-        "-filter_complex",
-        (
-            f"[0:a:0]volume={duck_linear:.8f}:enable='{expr}'[ducked];"
-            f"[1:a:0]volume={dub_linear:.8f}[dubmix];"
-            "[ducked][dubmix]amix=inputs=2:duration=first:normalize=0,"
-            "alimiter=limit=0.891251[mix]"
-        ),
-        "-map", "[mix]",
-        "-ac", "2",
-        "-ar", "48000",
-        "-c:a", "pcm_s16le",
-        str(output_wav),
-    ], log=log, label="MIX")
+    script = Path(tempfile.gettempdir()) / f"dubber_mix_{uuid.uuid4().hex[:8]}.txt"
+    script.write_text(";".join(filters), encoding="utf-8")
+    try:
+        _run_live([
+            "-i", str(video), "-i", str(dub_wav),
+            _filter_script_option(ffmpeg_exe()), str(script),
+            "-map", "[mix]", "-ac", "2", "-ar", "48000",
+            "-c:a", "pcm_s16le", str(output_wav),
+        ], log=log, label="MIX")
+    finally:
+        script.unlink(missing_ok=True)
+
 
 def mux_video_mixed(
     video: str | Path,
@@ -918,35 +970,73 @@ def build_dub_track(segments: list[DubbingSegment], output_wav: str | Path, log:
             adjusted = sum(abs(gain) > 0.25 for gain in gains)
             log(f"MOSS: vyrovnání hlasitosti jednotlivých replik – upraveno {adjusted}/{len(active)}, limit ±4 dB.")
 
-    args: list[str] = []
-    filters: list[str] = []
-    labels: list[str] = []
-    for i, (seg, position, factor) in enumerate(zip(active, positions, factors)):
-        args += ["-i", seg.audio_path]
-        delay_ms = max(0, int(round(position * 1000)))
-        label = f"a{i}"
-        tempo_filter = f"atempo={factor:.8f}," if factor > 1.00001 else ""
-        gain_filter = f"volume={gains[i]:.4f}dB," if abs(gains[i]) > 0.01 else ""
-        filters.append(f"[{i}:a]{tempo_filter}{gain_filter}adelay={delay_ms}:all=1[{label}]")
-        labels.append(f"[{label}]")
-
-    filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0[dub]")
-
-    script = Path(tempfile.gettempdir()) / f"dubber_filter_{uuid.uuid4().hex[:8]}.txt"
-    script.write_text(";".join(filters), encoding="utf-8")
-    try:
-        _run([
-            *args,
-            "-filter_complex_script", str(script),
-            "-map", "[dub]",
-            "-c:a", "pcm_s16le",
-            str(output_wav),
-        ])
-    finally:
+    # Keep CreateProcess command lines bounded, including long project paths.
+    # Intermediate float WAVs avoid clipping overlapping voices before the final mix.
+    def mix_group(items, target, final=False):
+        args = []
+        filters = []
+        labels = []
+        for i, (path, position, factor, gain) in enumerate(items):
+            args.extend(["-i", str(path)])
+            tempo = f"atempo={factor:.8f}," if factor > 1.00001 else ""
+            volume = f"volume={gain:.4f}dB," if abs(gain) > .01 else ""
+            delay = max(0, round(position * 1000))
+            label = f"[a{i}]"
+            filters.append(f"[{i}:a]{tempo}{volume}adelay={delay}:all=1{label}")
+            labels.append(label)
+        filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0[dub]")
+        script = target.with_suffix(".txt")
+        script.write_text(";".join(filters), encoding="utf-8")
         try:
+            _run([*args, _filter_script_option(ffmpeg_exe()), str(script),
+                  "-map", "[dub]", "-c:a", "pcm_s16le" if final else "pcm_f32le",
+                  str(target)])
+        finally:
             script.unlink(missing_ok=True)
-        except OSError:
-            pass
+
+    def partition(items):
+        group = []
+        for item in items:
+            candidate = group + [item]
+            # Conservative margin below Windows' 32767 UTF-16 code-unit limit.
+            command = subprocess.list2cmdline(
+                [str(x) for row in candidate for x in ("-i", row[0])])
+            if group and (len(candidate) > 32 or len(command.encode("utf-16-le")) // 2 > 20000):
+                yield group
+                group = [item]
+            else:
+                group = candidate
+        if group:
+            yield group
+
+    target = Path(output_wav)
+    items = [(seg.audio_path, pos, factor, gain)
+             for seg, pos, factor, gain in zip(active, positions, factors, gains)]
+    with tempfile.TemporaryDirectory(prefix="dubber_dub_") as folder:
+        root = Path(folder)
+        level = 0
+        while True:
+            groups = list(partition(items))
+            if len(groups) == 1:
+                mix_group(groups[0], target, final=True)
+                break
+            if log:
+                log(f"Dabing: sestavuji {len(items)} vstupů v {len(groups)} dávkách (úroveň {level+1}).")
+            merged = []
+            for i, group in enumerate(groups):
+                # Work relative to the first millisecond of each group to
+                # avoid writing the entire preceding silence into every WAV.
+                offset_ms = min(max(0, round(row[1]*1000)) for row in group)
+                relative = [(p, (max(0, round(t*1000))-offset_ms)/1000, f, g)
+                            for p,t,f,g in group]
+                part = root / f"level_{level}_{i}.wav"
+                mix_group(relative, part)
+                merged.append((part, offset_ms/1000, 1.0, 0.0))
+            if level:
+                for path, *_ in items:
+                    Path(path).unlink(missing_ok=True)
+            items = merged
+            level += 1
 
 
 def mux_video_dual_audio(
@@ -1009,7 +1099,7 @@ def mux_video_three_audio(
     log: LogFn | None = None,
     timeout_seconds: int = 1800,
 ) -> None:
-    """Create the canonical Dubber MP4 with Original, Czech dub and Czech mix."""
+    """Create MP4 audio order: Czech mix (default), Original, Czech dub."""
     video = Path(video)
     dub_wav = Path(dub_wav)
     mixed_wav = Path(mixed_wav)
@@ -1029,8 +1119,8 @@ def mux_video_three_audio(
     log(f"MUX: česká WAV = {dub_wav} ({dub_wav.stat().st_size / 1024 / 1024:.1f} MB)")
     log(f"MUX: mix WAV = {mixed_wav} ({mixed_wav.stat().st_size / 1024 / 1024:.1f} MB)")
     log(
-        "MUX: mapování: Audio 1 Original | Audio 2 Český dabing | "
-        "Audio 3 Český mix"
+        "MUX: mapování: Audio 1 Český mix (default) | Audio 2 Original | "
+        "Audio 3 Český dabing"
     )
 
     _run_live([
@@ -1039,19 +1129,19 @@ def mux_video_three_audio(
         "-i", str(mixed_wav),
         "-t", f"{source_length:.3f}",
         "-map", "0:v:0",
+        "-map", "2:a:0",
         "-map", "0:a:0",
         "-map", "1:a:0",
-        "-map", "2:a:0",
         "-map_metadata", "0",
         "-c:v", "copy",
         "-c:a:0", "aac", "-b:a:0", "192k",
         "-c:a:1", "aac", "-b:a:1", "192k",
         "-c:a:2", "aac", "-b:a:2", "192k",
-        "-metadata:s:a:0", "handler_name=Original",
-        "-metadata:s:a:1", "language=ces",
-        "-metadata:s:a:1", "handler_name=Český dabing",
+        "-metadata:s:a:0", "language=ces",
+        "-metadata:s:a:0", "handler_name=Český mix",
+        "-metadata:s:a:1", "handler_name=Original",
         "-metadata:s:a:2", "language=ces",
-        "-metadata:s:a:2", "handler_name=Český mix",
+        "-metadata:s:a:2", "handler_name=Český dabing",
         "-disposition:a:0", "default",
         "-disposition:a:1", "0",
         "-disposition:a:2", "0",
