@@ -13,7 +13,6 @@ if errorlevel 1 goto :error
 echo Use .github\workflows\windows-installer.yml for the reproducible LGPL FFmpeg build.
 echo The local shortcut intentionally does not bundle imageio-ffmpeg's FFmpeg binary.
 pyinstaller --noconfirm --clean --windowed --name Dubber ^
-  --collect-submodules imageio_ffmpeg ^
   --collect-submodules keyring.backends ^
   --add-data "dubber\xtts_worker.py;dubber" ^
   --add-data "dubber\moss_worker.py;dubber" ^
