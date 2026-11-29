@@ -14,6 +14,10 @@ permissions:
 concurrency:
   group: installer-${{ github.ref }}
   cancel-in-progress: true
+env:
+  FFMPEG_ASSET_URL: https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/assets/808532586
+  FFMPEG_SHA256: ed6eb4900d3df2bc14eafd78aceae0ae5e856de60b691634000a44e631ca637a
+  FFMPEG_ASSET_NAME: ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip
 jobs:
   build:
     runs-on: windows-latest
@@ -27,19 +31,50 @@ jobs:
           python-version: '3.12'
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt pytest
+      - name: Record exact dependency environment
+        run: python tools/write_dependency_manifest.py build/DEPENDENCY_VERSIONS.txt
+      - name: Download and verify LGPL shared FFmpeg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/ffmpeg-download, build/ffmpeg-bundle | Out-Null
+          $archive = "build/ffmpeg-download/$env:FFMPEG_ASSET_NAME"
+          Invoke-WebRequest -Uri $env:FFMPEG_ASSET_URL -Headers @{ Accept = "application/octet-stream"; "User-Agent" = "DUBBER-build" } -OutFile $archive
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $env:FFMPEG_SHA256) { throw "FFmpeg SHA-256 mismatch: $actual" }
+          Expand-Archive -Path $archive -DestinationPath build/ffmpeg-download/extracted
+          $root = Get-ChildItem build/ffmpeg-download/extracted -Directory | Select-Object -First 1
+          if (!$root) { throw "FFmpeg archive root missing" }
+          Copy-Item "$($root.FullName)\\bin\\*" build/ffmpeg-bundle -Recurse -Force
+          New-Item -ItemType Directory -Force build/ffmpeg-bundle/licenses | Out-Null
+          Get-ChildItem $root.FullName -File -Recurse | Where-Object { $_.Name -match '^(LICENSE|COPYING|README)' } | Copy-Item -Destination build/ffmpeg-bundle/licenses -Force
+          @"
+FFmpeg LGPL source offer
+Asset: $env:FFMPEG_ASSET_NAME
+Asset API: $env:FFMPEG_ASSET_URL
+SHA-256: $env:FFMPEG_SHA256
+Source: https://github.com/FFmpeg/FFmpeg/tree/release/9.1
+This unmodified LGPL shared build and its corresponding source are available from the URLs above.
+"@ | Set-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          Copy-Item THIRD_PARTY_NOTICES.md build/ffmpeg-bundle/THIRD_PARTY_NOTICES.md
+          Copy-Item build/DEPENDENCY_VERSIONS.txt build/ffmpeg-bundle/DEPENDENCY_VERSIONS.txt
       - name: Compile
-        run: python -m compileall -q app.py dubber
+        run: python -m compileall -q app.py dubber tools
       - name: Test
         run: python -m pytest -q
       - name: Freeze application
         run: >-
           python -m PyInstaller --noconfirm --clean --windowed --name Dubber
-          --collect-all imageio_ffmpeg
+          --collect-submodules imageio_ffmpeg
           --collect-submodules keyring.backends
+          --add-binary "build/ffmpeg-bundle/*;ffmpeg"
           --add-data "dubber/xtts_worker.py;dubber"
           --add-data "dubber/moss_worker.py;dubber"
           --add-data "LICENSE;."
+          --add-data "THIRD_PARTY_NOTICES.md;."
+          --add-data "build/DEPENDENCY_VERSIONS.txt;."
           app.py
+      - name: Audit frozen distribution
+        run: python tools/audit_ffmpeg_bundle.py dist/Dubber
       - name: Compile installer
         shell: pwsh
         run: |
@@ -50,6 +85,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = "release/DUBBER_Setup_$version.exe"
           if (!(Test-Path $exe)) { throw "Installer missing" }
+          Copy-Item THIRD_PARTY_NOTICES.md "release/DUBBER_THIRD_PARTY_NOTICES_$version.md"
+          Copy-Item build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt "release/FFMPEG_SOURCE_OFFER_$version.txt"
+          Copy-Item build/DEPENDENCY_VERSIONS.txt "release/DEPENDENCY_VERSIONS_$version.txt"
           (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() | Set-Content "$exe.sha256" -Encoding ascii
       - name: Upload installer for development testing
         uses: actions/upload-artifact@v4
@@ -83,5 +121,5 @@ jobs:
           if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $checksum) { throw "Checksum mismatch" }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw "Release already exists; bump the version instead of replacing it." }
-          gh release create $tag $exe "$exe.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "DUBBER $version (Development)" --notes "Development build. Unsigned Windows x64 installer."
+          gh release create $tag release/* --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "DUBBER $version (Development)" --notes "Development build. Unsigned Windows x64 installer."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
