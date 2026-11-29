@@ -4,13 +4,16 @@ import pytest
 from dubber import updater
 
 
-def release(version, dev=False):
+def release(version, dev=False, checksum_asset=True, digest=None):
     name = f"DUBBER_Setup_{version}.exe"
     tag = "v"+version
     url = updater.BASE+tag+"/"+name
-    return {"tag_name":tag,"prerelease":dev,"assets":[
-        {"name":name,"size":4,"browser_download_url":url},
-        {"name":name+".sha256","browser_download_url":url+".sha256"}]}
+    assets = [{"name":name,"size":4,"browser_download_url":url}]
+    if checksum_asset:
+        assets.append({"name":name+".sha256","browser_download_url":url+".sha256"})
+    if digest:
+        assets[0]["digest"] = digest
+    return {"tag_name":tag,"prerelease":dev,"assets":assets}
 
 
 def test_channels():
@@ -43,3 +46,33 @@ def test_download_checksum(tmp_path,monkeypatch,valid):
         with pytest.raises(ValueError):
             updater.download_update(update,tmp_path)
         assert not list(tmp_path.iterdir())
+
+
+
+def test_existing_release_uses_github_asset_digest():
+    digest = hashlib.sha256(b"test").hexdigest()
+    update = updater.select_update(
+        [release("0.3.5", checksum_asset=False, digest="sha256:"+digest)],
+        "0.3.4",
+    )
+    assert update is not None
+    assert update["checksum_url"] is None
+    assert update["checksum"] == digest
+
+
+def test_reject_release_without_checksum_asset_or_api_digest():
+    assert updater.select_update(
+        [release("0.3.5", checksum_asset=False)], "0.3.4"
+    ) is None
+
+
+def test_download_using_github_api_digest(tmp_path, monkeypatch):
+    payload = b"test"
+    digest = hashlib.sha256(payload).hexdigest()
+    update = updater.select_update(
+        [release("0.3.5", checksum_asset=False, digest="sha256:"+digest)],
+        "0.3.4",
+    )
+    monkeypatch.setattr(updater, "request", lambda url: io.BytesIO(payload))
+    path = updater.download_update(update, tmp_path)
+    assert path.read_bytes() == payload
