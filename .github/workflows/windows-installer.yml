@@ -67,6 +67,8 @@ This unmodified LGPL shared build and its corresponding source are available fro
           --collect-submodules imageio_ffmpeg
           --collect-submodules keyring.backends
           --add-binary "build/ffmpeg-bundle/*;ffmpeg"
+          --add-data "build/ffmpeg-bundle/licenses;ffmpeg/licenses"
+          --add-data "build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt;ffmpeg"
           --add-data "dubber/xtts_worker.py;dubber"
           --add-data "dubber/moss_worker.py;dubber"
           --add-data "LICENSE;."
