@@ -39,7 +39,9 @@ The application is packaged with Qt shared libraries (dynamic linking).
 The exact PySide6, PySide6-Essentials, PySide6-Addons, shiboken6 and Qt
 runtime versions used by a particular installer are recorded in
 `DEPENDENCY_VERSIONS.txt`. The build also collects license texts exposed by
-the installed Python wheel metadata into `THIRD_PARTY_LICENSES`; consult
+the installed Python wheel metadata into `THIRD_PARTY_LICENSES`. The LGPL-3.0-only
+license text is also included at `THIRD_PARTY_LICENSES/Qt/LGPL-3.0-only.txt`;
+consult
 its `INDEX.md` for package-specific license metadata and files.
 
 Do not remove the Qt/PySide6 license texts or the dependency inventory when
