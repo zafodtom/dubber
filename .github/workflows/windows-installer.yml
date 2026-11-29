@@ -48,14 +48,12 @@ jobs:
           Copy-Item "$($root.FullName)\\bin\\*" build/ffmpeg-bundle -Recurse -Force
           New-Item -ItemType Directory -Force build/ffmpeg-bundle/licenses | Out-Null
           Get-ChildItem $root.FullName -File -Recurse | Where-Object { $_.Name -match '^(LICENSE|COPYING|README)' } | Copy-Item -Destination build/ffmpeg-bundle/licenses -Force
-          @"
-FFmpeg LGPL source offer
-Asset: $env:FFMPEG_ASSET_NAME
-Asset API: $env:FFMPEG_ASSET_URL
-SHA-256: $env:FFMPEG_SHA256
-Source: https://github.com/FFmpeg/FFmpeg/tree/release/9.1
-This unmodified LGPL shared build and its corresponding source are available from the URLs above.
-"@ | Set-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "FFmpeg LGPL source offer" | Set-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "Asset: $env:FFMPEG_ASSET_NAME" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "Asset API: $env:FFMPEG_ASSET_URL" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "SHA-256: $env:FFMPEG_SHA256" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "Source: https://github.com/FFmpeg/FFmpeg/tree/release/9.1" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "This unmodified LGPL shared build and its corresponding source are available from the URLs above." | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
           Copy-Item THIRD_PARTY_NOTICES.md build/ffmpeg-bundle/THIRD_PARTY_NOTICES.md
           Copy-Item build/DEPENDENCY_VERSIONS.txt build/ffmpeg-bundle/DEPENDENCY_VERSIONS.txt
       - name: Compile
