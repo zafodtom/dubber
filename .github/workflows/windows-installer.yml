@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 30
     env:
       QT_QPA_PLATFORM: offscreen
+      DUBBER_FFMPEG_EXE: build/ffmpeg-bundle/ffmpeg.exe
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
