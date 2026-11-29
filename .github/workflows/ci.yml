@@ -47,7 +47,6 @@ jobs:
       - name: Build Dubber
         run: >-
           pyinstaller --noconfirm --clean --windowed --name Dubber
-          --collect-submodules imageio_ffmpeg
           --collect-submodules keyring.backends
           --add-data "dubber/xtts_worker.py;dubber"
           --add-data "dubber/moss_worker.py;dubber"
