@@ -27,7 +27,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest
       - name: Compile
-        run: python -m compileall -q app.py dubber
+        run: python -m compileall -q app.py dubber tools
       - name: Tests
         run: python -m pytest -q
 
@@ -47,9 +47,12 @@ jobs:
       - name: Build Dubber
         run: >-
           pyinstaller --noconfirm --clean --windowed --name Dubber
-          --collect-all imageio_ffmpeg
+          --collect-submodules imageio_ffmpeg
           --collect-submodules keyring.backends
           --add-data "dubber/xtts_worker.py;dubber"
+          --add-data "dubber/moss_worker.py;dubber"
+          --add-data "LICENSE;."
+          --add-data "THIRD_PARTY_NOTICES.md;."
           app.py
       - name: Verify XTTS worker is bundled
         shell: pwsh
