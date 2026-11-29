@@ -1,7 +1,7 @@
 name: Windows installer
 on:
   push:
-    branches: [feature/workflow-redesign]
+    branches: [feature/workflow-redesign, 'fix/**']
     paths:
       - '.github/workflows/**'
       - 'dubber/**'
@@ -19,6 +19,11 @@ on:
         type: boolean
         required: false
         default: false
+      repair_release_checksum:
+        description: 'Add the missing SHA-256 asset to an existing release (e.g. v0.3.5)'
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -26,6 +31,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.repair_release_checksum == ''
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -40,6 +46,20 @@ jobs:
         run: python -m pip install -r requirements-dev.txt pytest
       - name: Record exact dependency environment
         run: python tools/write_dependency_manifest.py build/DEPENDENCY_VERSIONS.txt
+      - name: Collect third-party Python license texts
+        run: |
+          python tools/collect_dependency_licenses.py build/THIRD_PARTY_LICENSES
+          New-Item -ItemType Directory -Force build/THIRD_PARTY_LICENSES/Qt | Out-Null
+          Copy-Item licenses/LGPL-3.0-only.txt build/THIRD_PARTY_LICENSES/Qt/LGPL-3.0-only.txt
+      - name: Verify Qt for Python license material
+        shell: pwsh
+        run: |
+          $index = Get-Content build/THIRD_PARTY_LICENSES/INDEX.md -Raw
+          if ($index -notmatch '(?im)^## PySide6 ') { throw "PySide6 package missing from license inventory" }
+          if ($index -notmatch '(?im)^## PySide6[-_]Essentials ') { throw "PySide6-Essentials package missing from license inventory" }
+          if ($index -notmatch '(?im)^## PySide6[-_]Addons ') { throw "PySide6-Addons package missing from license inventory" }
+          if ($index -notmatch '(?im)^## shiboken6 ') { throw "shiboken6 package missing from license inventory" }
+          if (!(Test-Path build/THIRD_PARTY_LICENSES/Qt/LGPL-3.0-only.txt)) { throw "Qt LGPLv3 license text missing" }
       - name: Download and verify LGPL shared FFmpeg
         shell: pwsh
         env:
@@ -62,8 +82,11 @@ jobs:
           "Asset: $env:FFMPEG_ASSET_NAME" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
           "Asset API: $env:FFMPEG_ASSET_URL" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
           "SHA-256: $env:FFMPEG_SHA256" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
-          "Source: https://github.com/FFmpeg/FFmpeg/tree/release/9.1" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
-          "This unmodified LGPL shared build and its corresponding source are available from the URLs above." | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "FFmpeg source tag: https://github.com/FFmpeg/FFmpeg/tree/n9.1" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "FFmpeg source commit: 74e4393595cf2b5857f0da925c4e0dd74ea306e5" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "Build scripts repository: https://github.com/FFmpeg-Builds/FFmpeg-Builds" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "Build scripts commit: c749f2e6531ef8ff4b83c5babe7af739d5243aa6" | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
+          "Binary archive and SHA-256 above identify the exact shared LGPL build distributed by DUBBER. Corresponding FFmpeg source and the upstream build scripts are available at the pinned revisions above." | Add-Content build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt -Encoding utf8
           Copy-Item THIRD_PARTY_NOTICES.md build/ffmpeg-bundle/THIRD_PARTY_NOTICES.md
           Copy-Item build/DEPENDENCY_VERSIONS.txt build/ffmpeg-bundle/DEPENDENCY_VERSIONS.txt
       - name: Compile
@@ -80,6 +103,7 @@ jobs:
           --add-data "LICENSE;."
           --add-data "THIRD_PARTY_NOTICES.md;."
           --add-data "build/DEPENDENCY_VERSIONS.txt;."
+          --add-data "build/THIRD_PARTY_LICENSES;THIRD_PARTY_LICENSES"
           app.py
       - name: Audit frozen distribution
         run: python tools/audit_ffmpeg_bundle.py dist/Dubber
@@ -96,6 +120,7 @@ jobs:
           Copy-Item THIRD_PARTY_NOTICES.md "release/DUBBER_THIRD_PARTY_NOTICES_$version.md"
           Copy-Item build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt "release/FFMPEG_SOURCE_OFFER_$version.txt"
           Copy-Item build/DEPENDENCY_VERSIONS.txt "release/DEPENDENCY_VERSIONS_$version.txt"
+          Copy-Item build/THIRD_PARTY_LICENSES "release/THIRD_PARTY_LICENSES_$version" -Recurse
           (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() | Set-Content "$exe.sha256" -Encoding ascii
       - name: Upload installer for development testing
         uses: actions/upload-artifact@v4
@@ -131,3 +156,36 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw "Release already exists; bump the version instead of replacing it." }
           gh release create $tag release/* --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "DUBBER $version (Development)" --notes "Development build. Unsigned Windows x64 installer."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  repair-release-checksum:
+    if: github.event_name == 'workflow_dispatch' && inputs.repair_release_checksum != ''
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download and publish checksum for existing release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.repair_release_checksum }}
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "Invalid release tag" }
+          $version = $env:RELEASE_TAG.Substring(1)
+          $exeName = "DUBBER_Setup_$version.exe"
+          $checksumName = "$exeName.sha256"
+          $existing = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) { throw "Release not found" }
+          if ($existing -contains $checksumName) {
+            Write-Host "Checksum asset already exists; nothing to do."
+            exit 0
+          }
+          New-Item -ItemType Directory -Force repair | Out-Null
+          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern $exeName --dir repair
+          if ($LASTEXITCODE -ne 0) { throw "Could not download release installer" }
+          $exe = "repair/$exeName"
+          if (!(Test-Path $exe)) { throw "Installer asset missing" }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "repair/$checksumName" -Value $hash -NoNewline -Encoding ascii
+          gh release upload $env:RELEASE_TAG "repair/$checksumName" --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "Could not upload checksum asset" }
+          Write-Host "Published $checksumName with SHA-256 $hash"
