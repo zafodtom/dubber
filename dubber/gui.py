@@ -30,8 +30,8 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
-from .review import ISSUE_TYPES, load_review, save_review
-from .project_layout import discover_project
+from .review import ISSUE_TYPES, load_review, save_review, review_path
+from .project_layout import discover_project, find_rendered_video, find_rendered_project
 from .guided_project import save_checkpoint, load_checkpoint, prepare_reading, publish_outputs, input_identity, scenario_digest, READING, ORIGINAL
 from .voice_clip import VoiceClipDialog, extract_voice_clip
 from .updater import check_update, download_update
@@ -363,6 +363,12 @@ class MainWindow(QMainWindow):
         self._guide_review_digest = ""
         self._review_video_path = ""
         self._review_notes = {}
+        self._review_note_id = None
+        self._review_note_dirty = False
+        self._review_note_timer = QTimer(self)
+        self._review_note_timer.setSingleShot(True)
+        self._review_note_timer.setInterval(650)
+        self._review_note_timer.timeout.connect(self._review_flush_note)
         self._build_ui()
         self._load_settings()
         self._refresh_profiles()
@@ -1000,6 +1006,8 @@ class MainWindow(QMainWindow):
         self.review_note = QPlainTextEdit()
         self.review_note.setPlaceholderText("Co je v této replice špatně a co má být opraveno?")
         self.review_note.setMaximumHeight(80)
+        self.review_note.textChanged.connect(self._review_note_edited)
+        self.review_type.currentIndexChanged.connect(self._review_note_edited)
         lay.addWidget(self.review_note)
         actions = QHBoxLayout()
         self.review_save_btn = QPushButton("Uložit označení chyby")
@@ -1024,6 +1032,15 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.review_issues, 2)
         self.review_status = QLabel("Otevřete vytvořené MP4. Poznámky se ukládají vedle videa do *_review.json.")
         lay.addWidget(self.review_status)
+        review_saved = QHBoxLayout()
+        self.review_saved_path = QLabel("Soubor poznámek: žádný")
+        self.review_saved_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.review_saved_path.setWordWrap(True)
+        self.review_show_folder = QPushButton("Otevřít složku poznámek")
+        self.review_show_folder.clicked.connect(self._review_show_saved_folder)
+        review_saved.addWidget(self.review_saved_path, 1)
+        review_saved.addWidget(self.review_show_folder)
+        lay.addLayout(review_saved)
         self.tabs.addTab(self.review_tab, "Kontrola videa")
         self.review_player.positionChanged.connect(self._review_position_changed)
         self.review_player.durationChanged.connect(self._review_duration_changed)
@@ -1045,6 +1062,7 @@ class MainWindow(QMainWindow):
         self.review_remove_btn.setEnabled(has_video and has_segment)
         self.review_edit_btn.setEnabled(has_segment)
         self.review_at_position_btn.setEnabled(has_video and bool(self.segments))
+        self.review_show_folder.setEnabled(has_video)
 
     @staticmethod
     def _review_time(milliseconds):
@@ -1085,16 +1103,25 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             QMessageBox.warning(self, APP_NAME, f"Nelze načíst poznámky k videu: {exc}")
             return False
+        if not self._review_flush_note():
+            return False
         self.review_player.stop()
         self._review_video_path = str(video.resolve())
         self._review_notes = issues
+        self._review_note_id = None
+        self._review_note_dirty = False
+        self.review_saved_path.setText(f"Soubor poznámek: {review_path(video)}")
+        self.review_saved_path.setToolTip(str(review_path(video)))
         self.review_filename.setText(video.name)
         self.review_filename.setToolTip(str(video))
         self.review_player.setSource(QUrl.fromLocalFile(str(video.resolve())))
         self._review_refresh_issues()
         self._review_segment_changed(self.review_segment.currentIndex())
         self._review_set_enabled()
-        self.review_status.setText(f"Video otevřeno. Označených replik: {len(issues)}.")
+        self.review_status.setText(
+            f"Video otevřeno. Označených replik: {len(issues)}. "
+            f"Poznámky se automaticky ukládají do {review_path(video).name}."
+        )
         return True
 
     def _review_toggle_play(self):
@@ -1125,7 +1152,9 @@ class MainWindow(QMainWindow):
         current = self.review_player.activeAudioTrack()
         self.review_tracks.blockSignals(True)
         self.review_tracks.clear()
-        names = ("Original", "Český dabing", "Český mix")
+        # Actual channel order in the shipped output, verified in Dubber player:
+        # 0 = combined mix, 1 = original, 2 = isolated Czech dubbing.
+        names = ("Český mix", "Originál", "Český dabing")
         for idx, _track in enumerate(self.review_player.audioTracks()):
             name = names[idx] if idx < len(names) else f"Stopa {idx + 1}"
             self.review_tracks.addItem(f"{idx + 1}. {name}", idx)
