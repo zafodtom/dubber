@@ -43,12 +43,14 @@ def input_identity(params):
 
 def scenario_digest(segments):
     """Fingerprint exactly the editable dubbing content exported to Kaggle."""
-    rows = [
-        {key: item.get(key) for key in
-         ("id", "start", "end", "source_text", "czech_text", "delivery",
-          "voice_profile", "seed_variant")}
-        for item in segments
-    ]
+    rows = []
+    for item in segments:
+        row = {key: item.get(key, "") for key in
+               ("id", "source_text", "czech_text", "delivery", "voice_profile")}
+        row["start"] = float(item["start"])
+        row["end"] = float(item["end"])
+        row["seed_variant"] = max(0, int(item.get("seed_variant", 0)))
+        rows.append(row)
     content = json.dumps(rows, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
