@@ -1,0 +1,1 @@
+Dubber seeded Kaggle RC2 preview. Includes schema2 export, exact seeds per segment, import verification, cache-only render and a separate Kaggle GPU runner. PR #12 stacked on PR #11.
