@@ -1004,6 +1004,8 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.guide_tab)
         self._guide_ready = False
         self._guide_input_snapshot = None
+        self._guide_review_digest = ""
+        self._guide_review_status_update()
         try:
             state = load_checkpoint(self._params())
             if state:
@@ -1016,7 +1018,9 @@ class MainWindow(QMainWindow):
                 self._guide_reading_ready = all((Path(self.output.text()) / name).is_file() for name in (READING, ORIGINAL))
                 self.guide_reading_status.setText("Čtenářské titulky: " + ("hotovo" if self._guide_reading_ready else "nepřipraveny"))
                 self._guide_input_snapshot = state["inputs"]
-                self.guide_status.setText("Rozpracovaný scénář obnoven. Pokračujte exportem nebo importem.")
+                self._guide_review_digest = state.get("reviewed_digest", "")
+                self._guide_review_status_update()
+                self.guide_status.setText("Scénář obnoven. Ověřte jeho potvrzení před exportem do Kaggle.")
             else:
                 self.guide_status.setText("Nový projekt – vyberte hlas a připravte zakázku.")
         except Exception as exc:
@@ -1077,6 +1081,60 @@ class MainWindow(QMainWindow):
         p.update(guided=True, only_final_video=False)
         return p
 
+    def _guide_review_status_update(self):
+        if not hasattr(self, "guide_review_status"):
+            return
+        current = scenario_digest(self._table_to_segments()) if self.segments else ""
+        approved = bool(current and current == self._guide_review_digest)
+        self.guide_review_status.setText(
+            "Scénář potvrzen – připraven k exportu." if approved else
+            "Scénář čeká na kontrolu a potvrzení (nebo byl změněn)."
+        )
+
+    def _on_scenario_item_changed(self, item):
+        if getattr(self, "_filling_scenario_table", False) or item.column() not in (4, 5):
+            return
+        if 0 <= item.row() < len(self.segments):
+            if item.column() == 4:
+                self.segments[item.row()]["locked_text"] = False
+            self._guide_review_digest = ""
+            self._guide_review_status_update()
+
+    def _guide_open_review(self):
+        if not self._guide_ready or not self.segments:
+            QMessageBox.information(self, APP_NAME, "Nejdřív připravte český scénář.")
+            return
+        self.tabs.setCurrentWidget(self.table.parentWidget().parentWidget()
+                                    if False else self.tabs.widget(1))
+        self.table.setCurrentCell(0, 4)
+        self.table.setFocus()
+        self._log("Kontrola scénáře: upravte české texty v tabulce a poté je potvrďte v průvodci.")
+
+    def _guide_approve_and_export(self):
+        try:
+            p = self._guide_params()
+            if not self._guide_ready or self._guide_input_snapshot != input_identity(p):
+                raise ValueError("Vstupy se změnily. Připravte scénář znovu.")
+            rows = self._table_to_segments()
+            if not rows or any(not row["czech_text"].strip() for row in rows):
+                raise ValueError("Každá replika musí mít český text.")
+            digest = scenario_digest(rows)
+            if digest != self._guide_review_digest:
+                answer = QMessageBox.question(
+                    self, APP_NAME,
+                    f"Potvrdit {len(rows)} českých replik pro Kaggle?\n"
+                    "Zkontrolujte texty v záložce Dabingový scénář.\n"
+                    "Po potvrzení se vytvoří zakázka přesně z těchto textů.",
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+            save_checkpoint(p, rows, reviewed=True)
+            self._guide_review_digest = digest
+            self._guide_review_status_update()
+            self._guide_export()
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+
     def _guide_prepare(self):
         try:
             p = self._guide_params()
@@ -1084,13 +1142,15 @@ class MainWindow(QMainWindow):
                 return
             state = load_checkpoint(p)
             if self.segments and self._guide_ready and state:
-                self._guide_export()
+                self._guide_open_review()
                 return
+            self._guide_review_digest = ""
+            self._guide_review_status_update()
             self._guide_ready = False
             self._guide_reading_ready = False
             self._guide_cloud_ready = False
             self.guide_reading_status.setText("Čtenářské titulky: čekají na scénář")
-            self.guide_cloud_status.setText("Kaggle: připravuji scénář")
+            self.guide_cloud_status.setText("Kaggle: čeká na potvrzený scénář")
             self._guide_export_after_prepare = False
             self._guided_action = "prepare"
             self._start_worker("prepare", p)
@@ -1102,7 +1162,10 @@ class MainWindow(QMainWindow):
         if not self._guide_ready or self._guide_input_snapshot != input_identity(p):
             raise ValueError("Vstupy se změnily. Připravte scénář znovu.")
         out = Path(p["output_dir"])
-        save_checkpoint(p, self._table_to_segments())
+        rows = self._table_to_segments()
+        if not self._guide_review_digest or scenario_digest(rows) != self._guide_review_digest:
+            raise ValueError("Scénář nebyl potvrzen. Zkontrolujte a potvrďte české texty.")
+        save_checkpoint(p, rows, reviewed=True)
         summary = export_job(out / "dub_job.dubjob", *self._cloud_context())
         self._log(f"Kaggle: exportováno {summary['exported']}, v cache {summary['skipped']}.")
         self._on_job_ready(summary)
@@ -1180,7 +1243,9 @@ class MainWindow(QMainWindow):
             state = load_checkpoint(p)
             if state is None:
                 raise ValueError("Vstupy se změnily. Připravte scénář znovu.")
-            save_checkpoint(p, self._table_to_segments())
+            save_checkpoint(p, self._table_to_segments(),
+                            reviewed=bool(self._guide_review_digest and
+                                          scenario_digest(self._table_to_segments()) == self._guide_review_digest))
             self._guided_action = "finish"
             self._start_worker("rebuild", p, segments=self._table_to_segments())
         except Exception as exc:
@@ -1727,6 +1792,8 @@ class MainWindow(QMainWindow):
         return ""
 
     def _fill_table(self, segments: list[dict]) -> None:
+        self._filling_scenario_table = True
+        self.table.blockSignals(True)
         self.segments = segments
         profiles = sorted(self.profile_store.available())
         self.table.setRowCount(len(segments))
@@ -1741,10 +1808,10 @@ class MainWindow(QMainWindow):
             ]
             for col, value in enumerate(vals):
                 item = QTableWidgetItem(str(value))
-                if col < 4 or (col == 4 and s.get("locked_text", False)):
+                if col < 4:
                     item.setFlags(item.flags() & ~item.flags().ItemIsEditable)
-                    if col == 4 and s.get("locked_text", False):
-                        item.setToolTip("Text je převzat přesně z českého SRT a je uzamčen.")
+                if col == 4 and s.get("locked_text", False):
+                    item.setToolTip("Text pochází z českého SRT. Po ruční úpravě se odemkne.")
                 self.table.setItem(row, col, item)
 
             combo = QComboBox()
@@ -1759,6 +1826,9 @@ class MainWindow(QMainWindow):
             status_item = QTableWidgetItem(self._status_for_segment(s))
             status_item.setFlags(status_item.flags() & ~status_item.flags().ItemIsEditable)
             self.table.setItem(row, 7, status_item)
+        self.table.blockSignals(False)
+        self._filling_scenario_table = False
+        self._guide_review_status_update()
 
     def _save_scenario(self) -> None:
         if not self.segments:
@@ -2012,6 +2082,13 @@ class MainWindow(QMainWindow):
     def _on_finished(self, result: object) -> None:
         files = dict(result)
         utility = files.get("utility")
+        if utility == "scenario_review_ready":
+            self._guide_review_digest = ""
+            self._guide_review_status_update()
+            self.guide_status.setText("Scénář připraven. Zkontrolujte a potvrďte texty před Kaggle.")
+            self.guide_cloud_status.setText("Kaggle: čeká na potvrzení českého scénáře")
+            self.progress.setValue(100)
+            return
         if utility == "reading_ready":
             self._guide_reading_ready = True
             self.guide_reading_status.setText("Čtenářské titulky: hotovo")
@@ -2150,7 +2227,10 @@ class MainWindow(QMainWindow):
         self._queue_refresh_table()
         if guided_action:
             self.tabs.setCurrentWidget(self.guide_tab)
-            if guided_action in {"prepare", "reading"}:
+            if guided_action == "prepare":
+                self.guide_status.setText("Překlad hotový – zkontrolujte české repliky a potvrďte scénář.")
+                return
+            if guided_action == "reading":
                 if self._guide_reading_ready and self._guide_cloud_ready:
                     QTimer.singleShot(0, self._guide_finish)
                 elif self._guide_reading_ready:
@@ -2165,7 +2245,7 @@ class MainWindow(QMainWindow):
             self.prepare_btn, self.render_btn, self.rebuild_btn, self.repair_btn, self.full_btn, self.regen_btn,
             self.cloud_export_btn, self.cloud_import_btn, self.project_open_btn,
             self.guide_project_btn, self.guide_clip_btn, self.guide_prepare_btn,
-            self.guide_import_btn, self.guide_finish_btn, self.guide_voice,
+            self.guide_review_btn, self.guide_approve_btn, self.guide_import_btn, self.guide_finish_btn, self.guide_voice,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
             self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
         ):
