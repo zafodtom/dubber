@@ -125,7 +125,10 @@ def export_job(path, segments, session, cache, available_seconds):
     sidecar.write_text(json.dumps({"job_id": manifest["job_id"],
         "input_sha256": sha256_file(path), "mapping": mapping},
         ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"exported": len(rows), "skipped": skipped}
+    summary = {"exported": len(rows), "skipped": skipped}
+    if manifest["schema_version"] == 2:
+        summary["cloud_protocol"] = "RC2"
+    return summary
 
 
 def import_result(job_path, result_path, segments, session, cache, available_seconds):
