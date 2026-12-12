@@ -103,3 +103,33 @@ def test_project_digest_marks_survive_reviewed_script_edit(tmp_path):
     assert state["exported_digest"] == digest
     assert state["reviewed_digest"] == ""
     assert state["segments"][0]["czech_text"] == "Dobrý den"
+
+
+def test_publication_lock_preserves_render_and_previous_version(tmp_path, monkeypatch):
+    import dubber.guided_project as guided
+    out = tmp_path / "Output"
+    out.mkdir()
+    new_video = out / "demo_CZ_MOSS_test_CZ_dubbed.mp4"
+    new_video.write_bytes(b"NEW")
+    (out / ORIGINAL).write_bytes(b"new en")
+    (out / READING).write_bytes(b"new cs")
+    previous = tmp_path / "demo_CZE_DUB.mp4"
+    previous.write_bytes(b"OLD")
+    real_replace = guided.os.replace
+
+    def replace(src, dst):
+        if Path(dst) == previous:
+            raise PermissionError(13, "MP4 is open in another player", str(dst))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(guided.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        publish_outputs(
+            {"video": str(tmp_path / "Input" / "demo.mp4"), "output_dir": str(out)},
+            {"video": str(new_video)},
+        )
+    assert previous.read_bytes() == b"OLD"
+    assert new_video.read_bytes() == b"NEW"
+    assert not list(tmp_path.glob("*.tmp"))
+    backups = list((out / "history").glob("*/demo_CZE_DUB.mp4"))
+    assert backups and backups[0].read_bytes() == b"OLD"

@@ -695,3 +695,33 @@ def test_completed_video_allows_partial_repair_after_script_review(tmp_path, mon
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+def test_rebuild_releases_media_source_before_worker_publish(tmp_path, monkeypatch):
+    from PySide6.QtCore import QUrl
+    from dubber.review import load_review
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._fill_table([{"id": "000", "start": 0.0, "end": 2.0,
+                         "source_text": "Hello", "czech_text": "Ahoj"}])
+    video = tmp_path / "existing_CZE_DUB.mp4"
+    video.write_bytes(b"mp4")
+    assert window._review_open_video(str(video))
+    window.review_segment.setCurrentIndex(0)
+    window.review_note.setPlainText("Opravit výslovnost")
+    assert window.review_player.source().isLocalFile()
+
+    assert window._release_video_for_publish() is True
+    assert window.review_player.source().isEmpty()
+    assert load_review(video)["000"]["note"] == "Opravit výslovnost"
+    assert window._review_video_path == str(video.resolve())
+    assert window._review_open_video(str(video))
+    assert window.review_player.source().isLocalFile()
+    window.review_player.stop()
+    window.review_player.setSource(QUrl())
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
