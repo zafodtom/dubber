@@ -1507,6 +1507,9 @@ class MainWindow(QMainWindow):
         self.wizard_next_btn = QPushButton("Pokračovat →")
         self.wizard_next_btn.clicked.connect(self._wizard_continue)
         lay.addWidget(self.wizard_next_btn)
+        self.guide_publish_retry_btn = QPushButton("Dokončit uložení vytvořeného videa z Output →")
+        self.guide_publish_retry_btn.clicked.connect(self._guide_retry_publication)
+        lay.addWidget(self.guide_publish_retry_btn)
         self.wizard_advanced_btn = QPushButton("Pokročilé nástroje…")
         self.wizard_advanced_btn.clicked.connect(self._wizard_open_advanced)
         lay.addWidget(self.wizard_advanced_btn)
@@ -1579,6 +1582,11 @@ class MainWindow(QMainWindow):
             self.guide_finish_btn.setVisible(cloud_step and self._guide_reading_ready)
         if hasattr(self, "guide_project_btn"):
             self.guide_project_btn.setText("Změnit projekt…" if stage != "project" else "Otevřít projekt…")
+        if hasattr(self, "guide_publish_retry_btn"):
+            self.guide_publish_retry_btn.setVisible(
+                self._publication_candidate() is not None and
+                not self._wizard_busy and not self._publish_launch_pending
+            )
 
     def _wizard_continue(self):
         stage = self._wizard_stage()
@@ -1891,6 +1899,77 @@ class MainWindow(QMainWindow):
                 self._guide_finish()
         except Exception as exc:
             QMessageBox.warning(self, APP_NAME, str(exc))
+
+    def _publication_candidate(self):
+        """Detect a completed Output render newer than the published project MP4."""
+        if not self.output.text() or not self.video.text():
+            return None
+        output = Path(self.output.text())
+        if output.name.casefold() != "output" or not output.is_dir():
+            return None
+        stem = Path(self.video.text()).stem
+        choices = [
+            p for p in output.glob(stem + "_*_CZ_dubbed.mp4")
+            if p.is_file()
+        ]
+        if not choices:
+            return None
+        newest = max(choices, key=lambda p: p.stat().st_mtime_ns)
+        published = output.parent / (stem + "_CZE_DUB.mp4")
+        if published.is_file() and newest.stat().st_mtime_ns <= published.stat().st_mtime_ns:
+            return None
+        if not all((output / name).is_file() for name in (ORIGINAL, READING)):
+            return None
+        return newest
+
+    def _guide_retry_publication(self):
+        if self._publish_launch_pending or (self.thread and self.thread.isRunning()):
+            return
+        candidate = self._publication_candidate()
+        if candidate is None:
+            QMessageBox.information(self, APP_NAME,
+                "V Output není novější dokončené video k publikování.")
+            return
+        answer = QMessageBox.question(
+            self, APP_NAME,
+            f"Dokončit publikování hotového videa bez další syntézy?\\n\\n"
+            f"Soubor: {candidate.name}\\n"
+            "Původní finální soubor a titulky se před výměnou archivují.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if not self._release_video_for_publish():
+            return
+        self._publish_launch_pending = True
+        self._wizard_busy = True
+        self._wizard_refresh()
+        QTimer.singleShot(350, lambda: self._complete_publication(candidate))
+
+    def _complete_publication(self, candidate):
+        try:
+            p = self._guide_params()
+            result = publish_outputs(p, {"video": str(candidate)})
+            try:
+                digest = scenario_digest(self._table_to_segments())
+                mark_checkpoint_digest(p, "rendered_digest", digest)
+                self._guide_rendered_digest = digest
+            except (OSError, ValueError, KeyError) as exc:
+                self._log(f"Publikováno, ale nepodařilo se zaznamenat otisk scénáře: {exc}")
+            self._log("Publikování dokončeno bez nové syntézy: " + result["video"])
+            self._review_open_video(result["video"])
+            self.tabs.setCurrentWidget(self.review_tab)
+            QMessageBox.information(self, APP_NAME,
+                "Hotové video bylo uloženo. Předchozí verze je v Output/history.")
+        except (OSError, ValueError, KeyError) as exc:
+            self._log(f"Publikování nedokončeno: {exc}")
+            QMessageBox.warning(self, APP_NAME,
+                f"Nelze nahradit finální video: {exc}\\n"
+                "Ukončete další přehrávače, které mohou soubor používat, a akci opakujte. "
+                "Nově vytvořené MP4 v Output zůstalo zachované.")
+        finally:
+            self._publish_launch_pending = False
+            self._wizard_busy = False
+            self._wizard_refresh()
 
     def _release_video_for_publish(self) -> bool:
         """Release FFmpeg/Qt media handles before replacing the published MP4.
