@@ -273,3 +273,44 @@ def test_updater_reports_download_error_even_if_automatic_check_silent(tmp_path,
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+def test_updater_starts_download_on_first_confirmation_after_check_thread_finishes(tmp_path, monkeypatch):
+    """Regression: a modal dialog during result signal used to strand pending downloads."""
+    import dubber.gui as gui
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._update_silent = False
+    window._update_download_active = False
+    events = []
+
+    class FinishedCheckThread:
+        def deleteLater(self):
+            events.append("released")
+
+    window._update_thread = FinishedCheckThread()
+    monkeypatch.setattr(gui.QTimer, "singleShot",
+                        lambda delay, callback: events.append(("scheduled", callback)))
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *args, **kwargs: events.append("confirmed") or QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(window, "_update_start_download",
+                        lambda update: events.append(("download", update["version"])))
+    update = dict(version="0.3.6-dev.48", prerelease=True, size=160 * 1024**2,
+                  name="DUBBER_Setup_0.3.6-dev.48.exe")
+    window._update_found(update)
+    assert events == []  # no modal prompt while check thread still owns its result
+    window._update_done()
+    assert events[0] == "released"
+    assert events[1][0] == "scheduled"
+    assert window._update_thread is None
+    events[1][1]()
+    assert events[2:] == ["confirmed", ("download", "0.3.6-dev.48")]
+    assert window._offered_update is None
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
