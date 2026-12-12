@@ -133,3 +133,21 @@ def test_publication_lock_preserves_render_and_previous_version(tmp_path, monkey
     assert not list(tmp_path.glob("*.tmp"))
     backups = list((out / "history").glob("*/demo_CZE_DUB.mp4"))
     assert backups and backups[0].read_bytes() == b"OLD"
+
+
+def test_speaker_metadata_survives_checkpoint_without_changing_old_digests(tmp_path):
+    from dubber.scenario import read_scenario
+    import json
+    from dubber.guided_project import STATE
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"video")
+    p = dict(video=str(video), output_dir=str(tmp_path / "Output"),
+             xtts_profile="TestVoice", tts_provider="moss")
+    old = [dict(id="000", start=0.0, end=2.0, source_text="Hi", czech_text="Ahoj")]
+    assert scenario_digest(old) == scenario_digest([dict(old[0], speaker="")])
+    new = [dict(old[0], speaker="daughter")]
+    assert scenario_digest(old) != scenario_digest(new)
+    save_checkpoint(p, new, reviewed=True)
+    state = load_checkpoint(p)
+    assert state["segments"][0]["speaker"] == "daughter"
+    assert state["reviewed_digest"] == scenario_digest(new)
