@@ -76,3 +76,45 @@ def test_download_using_github_api_digest(tmp_path, monkeypatch):
     monkeypatch.setattr(updater, "request", lambda url: io.BytesIO(payload))
     path = updater.download_update(update, tmp_path)
     assert path.read_bytes() == payload
+
+
+
+def test_prerelease_semver_order_and_stable_channel():
+    versions = [
+        release("0.3.6-dev.2", dev=True),
+        release("0.3.6-dev.11", dev=True),
+        release("0.3.6", dev=False),
+    ]
+    assert updater.version_tuple("0.3.6-dev.2") < updater.version_tuple("0.3.6-dev.11")
+    assert updater.version_tuple("0.3.6-dev.11") < updater.version_tuple("0.3.6")
+    assert updater.select_update(versions, "0.3.5", development=False)["version"] == "0.3.6"
+    assert updater.select_update(versions, "0.3.6-dev.2", development=True)["version"] == "0.3.6"
+    assert updater.select_update(versions[:2], "0.3.5", development=True)["version"] == "0.3.6-dev.11"
+    assert updater.select_update(versions[:2], "0.3.6", development=True) is None
+    assert updater.select_update(versions[:2], "0.3.5", development=False) is None
+
+
+def test_prerelease_installer_download_and_integrity(tmp_path, monkeypatch):
+    payload = b"development setup"
+    digest = hashlib.sha256(payload).hexdigest()
+    update = updater.select_update(
+        [release("0.3.6-dev.7", dev=True, checksum_asset=False, digest="sha256:" + digest)],
+        "0.3.5", development=True,
+    )
+    assert update["name"] == "DUBBER_Setup_0.3.6-dev.7.exe"
+    monkeypatch.setattr(updater, "request", lambda url: io.BytesIO(payload))
+    # Release fixture defaults to size=4; align it with the installer payload.
+    update["size"] = len(payload)
+    installed = updater.download_update(update, tmp_path)
+    assert installed.read_bytes() == payload
+
+
+def test_malformed_dev_release_rejected():
+    assert updater.select_update(
+        [release("0.3.6-dev.X", dev=True)],
+        "0.3.5", development=True,
+    ) is None
+    assert updater.select_update(
+        [release("0.3.6-dev.1", dev=False)],
+        "0.3.5", development=True,
+    ) is None
