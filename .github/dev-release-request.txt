@@ -1,0 +1,1 @@
+Dubber Descript speaker import with inherited labels, editable speaker column, multi-voice bulk mapping, and safe checkpoint digest compatibility. PR #15.
