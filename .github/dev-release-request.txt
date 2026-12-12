@@ -1,0 +1,1 @@
+Dubber UX preview PR #9: QtMediaPlayer, audio track selection, per-segment review issue notes in sidecar JSON, editing navigation. Base: PR #8, PR #7. Verify Windows multimedia plugins and Qt GUI regression tests.
