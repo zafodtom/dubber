@@ -245,10 +245,10 @@ def test_alternate_seed_uses_distinct_cache_identity() -> None:
 def test_prepare_multispeaker_descript_keeps_speaker_identity_after_translation(tmp_path, monkeypatch):
     vtt = tmp_path / "multispeaker.en.vtt"
     vtt.write_text(
-        "WEBVTT\\n\\n"
-        "00:00:01.000 --> 00:00:03.000\\nmom: Hello daughter.\\n\\n"
-        "00:00:03.200 --> 00:00:04.000\\nHow are you?\\n\\n"
-        "00:00:05.000 --> 00:00:07.000\\ndaughter: Hello mom.\\n",
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:03.000\nmom: Hello daughter.\n\n"
+        "00:00:03.200 --> 00:00:04.000\nHow are you?\n\n"
+        "00:00:05.000 --> 00:00:07.000\ndaughter: Hello mom.\n",
         encoding="utf-8",
     )
     pipe = _pipe()
