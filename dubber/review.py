@@ -20,16 +20,30 @@ ISSUE_TYPES = {
 }
 
 
-def review_path(video: str | Path) -> Path:
+def review_path(video: str | Path, output_dir: str | Path | None = None) -> Path:
+    """Store project reviews in Output, regardless of where the published MP4 lives."""
     path = Path(video)
-    return path.with_name(path.stem + "_review.json")
+    if output_dir:
+        folder = Path(output_dir)
+    elif path.parent.name.casefold() == "output":
+        folder = path.parent
+    elif (path.parent / "Output").is_dir():
+        folder = path.parent / "Output"
+    else:
+        folder = path.parent  # standalone media without an associated Dubber project
+    return folder / (path.stem + "_review.json")
 
 
-def load_review(video: str | Path) -> dict[str, dict]:
+def load_review(video: str | Path, output_dir: str | Path | None = None) -> dict[str, dict]:
     """Missing file means an empty review. Invalid files fail loudly."""
-    path = review_path(video)
+    path = review_path(video, output_dir)
     if not path.exists():
-        return {}
+        # Read old sidecars from beside a root-level MP4 (prior versions).
+        # A future save will migrate them into Output without deleting history.
+        legacy = Path(video).with_name(Path(video).stem + "_review.json")
+        if legacy == path or not legacy.exists():
+            return {}
+        path = legacy
     payload = json.loads(path.read_text(encoding="utf-8"))
     if payload.get("format") != "dubber-video-review" or payload.get("version") != REVIEW_VERSION:
         raise ValueError("Nepodporovaný formát poznámek ke kontrole dabingu.")
@@ -59,9 +73,9 @@ def load_review(video: str | Path) -> dict[str, dict]:
     return result
 
 
-def save_review(video: str | Path, issues: dict[str, dict]) -> Path:
+def save_review(video: str | Path, issues: dict[str, dict], output_dir: str | Path | None = None) -> Path:
     """Atomically store notes without modifying the project or original MP4."""
-    path = review_path(video)
+    path = review_path(video, output_dir)
     items = []
     for sid, value in sorted(issues.items()):
         kind = value.get("type")
