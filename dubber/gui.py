@@ -1382,6 +1382,51 @@ class MainWindow(QMainWindow):
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self.review_issues.setItem(row, col, item)
 
+    def _review_prepare_fixes(self):
+        """Reuse every unchanged take; new seed only for marked speech defects."""
+        if not self._review_flush_note():
+            QMessageBox.warning(self, APP_NAME, "Nejdřív se musí uložit poznámky.")
+            return
+        if not self.segments or not self._review_video_path:
+            return
+        try:
+            p = self._guide_params()
+            if not self._guide_ready or self._guide_input_snapshot != input_identity(p):
+                raise ValueError("Projekt nemá obnovitelný scénář. Otevřete původní projekt s Input a Output.")
+            seed_types = {"pronunciation", "voice", "artifact"}
+            affected = []
+            manual = []
+            for seg in self.segments:
+                issue = self._review_notes.get(str(seg["id"]))
+                if not issue:
+                    continue
+                if issue["type"] in seed_types:
+                    seg["seed_variant"] = int(seg.get("seed_variant", 0)) + 1
+                    affected.append(str(seg["id"]))
+                elif issue["type"] in {"timing", "volume", "other"}:
+                    manual.append(str(seg["id"]))
+            rows = self._table_to_segments()
+            changed = scenario_digest(rows) != self._guide_rendered_digest
+            if not changed and not affected:
+                QMessageBox.information(self, APP_NAME,
+                    "Zatím nejsou žádné změněné české texty ani označené hlasové chyby. "
+                    "Poznámky k časování a hlasitosti zůstávají uložené k ruční kontrole.")
+                return
+            save_checkpoint(p, rows, reviewed=False)
+            self._guide_review_digest = ""
+            self._guide_cloud_ready = False
+            self._guide_review_status_update()
+            self.guide_status.setText(
+                f"Opravy připraveny. Nový seed: {', '.join(affected) or 'žádný'}. "
+                f"Další krok: potvrdit texty a exportovat pouze hlasy mimo cache."
+            )
+            if manual:
+                self._log(f"Opravy vyžadující ruční kontrolu časování/hlasitosti: {', '.join(manual)}")
+            self.tabs.setCurrentWidget(self.guide_tab)
+            self._wizard_refresh()
+        except (OSError, ValueError, KeyError) as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+
     def _review_edit_script(self):
         idx = self.review_segment.currentIndex()
         if idx < 0 or idx >= len(self.segments):
@@ -1488,12 +1533,17 @@ class MainWindow(QMainWindow):
             return "project"
         if not self.segments:
             return "prepare"
-        confirmed = bool(self._guide_review_digest and
-                         scenario_digest(self._table_to_segments()) == self._guide_review_digest)
-        if not confirmed:
+        digest = scenario_digest(self._table_to_segments())
+        if digest != self._guide_review_digest:
             return "review"
-        if self._review_video_path and Path(self._review_video_path).is_file():
+        video_ready = bool(self._review_video_path and Path(self._review_video_path).is_file())
+        if video_ready and digest == self._guide_rendered_digest:
             return "video"
+        # A previous completed video must never conceal newly edited lines.
+        if digest != self._guide_exported_digest:
+            return "export"
+        if self._guide_cloud_ready:
+            return "finish"
         if self.output.text() and (Path(self.output.text()) / "dub_job.dubjob").is_file():
             return "import"
         return "export"
@@ -1508,6 +1558,7 @@ class MainWindow(QMainWindow):
             "review": "Pokračovat – zkontrolovat český text →",
             "export": "Pokračovat – vytvořit Kaggle zakázku →",
             "import": "Pokračovat – načíst výsledek Kaggle →",
+            "finish": "Pokračovat – sestavit video z cache →",
             "video": "Pokračovat – zkontrolovat hotové video →",
         }
         self.wizard_next_btn.setText(labels[stage])
@@ -1531,6 +1582,8 @@ class MainWindow(QMainWindow):
             self._guide_approve_and_export()
         elif stage == "import":
             self._guide_import()
+        elif stage == "finish":
+            self._guide_finish()
         elif stage == "video":
             self.tabs.setCurrentWidget(self.review_tab)
 
@@ -1753,6 +1806,8 @@ class MainWindow(QMainWindow):
             raise ValueError("Scénář nebyl potvrzen. Zkontrolujte a potvrďte české texty.")
         save_checkpoint(p, rows, reviewed=True)
         summary = export_job(out / "dub_job.dubjob", *self._cloud_context())
+        mark_checkpoint_digest(p, "exported_digest", scenario_digest(rows))
+        self._guide_exported_digest = scenario_digest(rows)
         self._log(f"Kaggle: exportováno {summary['exported']}, v cache {summary['skipped']}.")
         self._wizard_refresh()
         self._on_job_ready(summary)
@@ -1887,6 +1942,8 @@ class MainWindow(QMainWindow):
     def _restore_project_contents(self, project):
         """Restore the saved Czech scenario AND the matching finished MP4."""
         self._guide_review_digest = ""
+        self._guide_exported_digest = ""
+        self._guide_rendered_digest = ""
         self._guide_ready = False
         self._guide_input_snapshot = None
         state = None
@@ -1923,6 +1980,8 @@ class MainWindow(QMainWindow):
                     self._guide_ready = True
                     self._guide_input_snapshot = state["inputs"]
                     self._guide_review_digest = state.get("reviewed_digest", "")
+                    self._guide_exported_digest = state.get("exported_digest", "")
+                    self._guide_rendered_digest = state.get("rendered_digest", "")
                     self._guide_reading_ready = all(
                         (project.output_dir / name).is_file() for name in (READING, ORIGINAL)
                     )
@@ -1936,6 +1995,10 @@ class MainWindow(QMainWindow):
             rendered = find_rendered_video(project.root, project.files["video"])
             if rendered is not None:
                 self._review_open_video(str(rendered))
+                # Older checkpoints predate the rendered fingerprint.
+                if state and "inputs" in state and not self._guide_rendered_digest:
+                    self._guide_rendered_digest = scenario_digest(self._table_to_segments())
+                    mark_checkpoint_digest(self._params(), "rendered_digest", self._guide_rendered_digest)
                 self._log(f"Projekt: hotové video načteno: {rendered}")
             else:
                 self._review_clear_video()
@@ -2831,6 +2894,14 @@ class MainWindow(QMainWindow):
         self._log("Výstupy:\n" + text)
         if self._guided_action == "finish":
             self.guide_status.setText("Dabing dokončen. Tři finální soubory jsou v kořeni projektu.")
+            if files.get("video") and Path(files["video"]).is_file():
+                try:
+                    p = self._guide_params()
+                    digest = scenario_digest(self._table_to_segments())
+                    mark_checkpoint_digest(p, "rendered_digest", digest)
+                    self._guide_rendered_digest = digest
+                except (OSError, ValueError, KeyError) as exc:
+                    self._log(f"Nelze zaznamenat verzi dokončeného scénáře: {exc}")
 
         if self.queue_current_index is not None:
             idx = self.queue_current_index
