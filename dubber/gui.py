@@ -815,11 +815,11 @@ class MainWindow(QMainWindow):
             "Hlas generuje lokální XTTS-v2 nebo MOSS-TTS. OpenAI se používá jen pro překlad EN→CZ, pokud chybí české SRT."
         ))
 
-        self.table = QTableWidget(0, 8)
+        self.table = QTableWidget(0, 9)
         self.table.itemChanged.connect(self._on_scenario_item_changed)
         self.table.setHorizontalHeaderLabels([
             "ID", "Start", "Konec", "Okno [s]", "Český dabing",
-            "Lokální intonace", "XTTS profil", "Stav",
+            "Lokální intonace", "Mluvčí", "Hlasový profil", "Stav",
         ])
         hdr = self.table.horizontalHeader()
         # Explicit widths + interactive sections allow each column to be
@@ -827,10 +827,13 @@ class MainWindow(QMainWindow):
         # wide scripts need horizontal scrolling, not ellipsized text.
         hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         hdr.setStretchLastSection(False)
-        for column, width in enumerate((56, 116, 116, 82, 420, 160, 155, 190)):
+        for column, width in enumerate((56, 116, 116, 82, 420, 160, 110, 155, 190)):
             self.table.setColumnWidth(column, width)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         script_lay.addWidget(self.table, 1)
+        self.speakers_assign_btn = QPushButton("Přiřadit hlasy mluvčím…")
+        self.speakers_assign_btn.clicked.connect(self._assign_voices_to_speakers)
+        script_lay.addWidget(self.speakers_assign_btn)
         script_lay.addWidget(QLabel("Anglický originál vybrané repliky (pouze pro čtení)"))
         self.scenario_source = QPlainTextEdit()
         self.scenario_source.setReadOnly(True)
@@ -2676,13 +2679,51 @@ class MainWindow(QMainWindow):
             return
         self._start_utility("xtts_test")
 
+    def _assign_voices_to_speakers(self) -> None:
+        """Map named Descript speakers to reference profiles in one operation."""
+        speaker_names = sorted({str(s.get("speaker") or "").strip() for s in self.segments} - {""})
+        if not speaker_names:
+            QMessageBox.information(self, APP_NAME,
+                "Ve scénáři nejsou označení mluvčí. Použijte Descript VTT s volbou Show speakers.")
+            return
+        names = sorted(name for name, profile in self.profile_store.available().items()
+                       if profile.reference_wav and Path(profile.reference_wav).is_file()
+                       and not profile.builtin_speaker)
+        if not names:
+            QMessageBox.warning(self, APP_NAME, "Nejsou dostupné hlasové profily s referenčním WAV.")
+            return
+        choice_by_speaker = {}
+        for speaker in speaker_names:
+            rows = [i for i, seg in enumerate(self.segments) if seg.get("speaker") == speaker]
+            current = self.table.cellWidget(rows[0], 7)
+            previous = current.currentData() if isinstance(current, QComboBox) else ""
+            choices = ["(výchozí hlas)"] + names
+            selected = choices.index(previous) if previous in choices else 0
+            name, ok = QInputDialog.getItem(
+                self, APP_NAME, f"Mluvčí '{speaker}': vyber hlasový profil",
+                choices, selected, False)
+            if not ok:
+                return
+            choice_by_speaker[speaker] = "" if name == "(výchozí hlas)" else name
+        changed = 0
+        for row, seg in enumerate(self.segments):
+            if seg.get("speaker") in choice_by_speaker:
+                combo = self.table.cellWidget(row, 7)
+                if isinstance(combo, QComboBox):
+                    index = combo.findData(choice_by_speaker[seg["speaker"]])
+                    if index >= 0:
+                        combo.setCurrentIndex(index)
+                        changed += 1
+        self._guide_draft_changed()
+        self._log(f"Mluvčí: přiřazeny hlasy pro {len(choice_by_speaker)} mluvčí; {changed} replik.")
+
     def _table_to_segments(self) -> list[dict]:
         result: list[dict] = []
         for row, base in enumerate(self.segments):
             item = dict(base)
             item["czech_text"] = self.table.item(row, 4).text().strip() if self.table.item(row, 4) else ""
             item["delivery"] = self.table.item(row, 5).text().strip() if self.table.item(row, 5) else ""
-            combo = self.table.cellWidget(row, 6)
+            combo = self.table.cellWidget(row, 7)
             if isinstance(combo, QComboBox):
                 item["voice_profile"] = combo.currentData() or ""
             result.append(item)
@@ -2713,10 +2754,11 @@ class MainWindow(QMainWindow):
                 f"{s['end'] - s['start']:.2f}",
                 s.get("czech_text", ""),
                 s.get("delivery", ""),
+                s.get("speaker", ""),
             ]
             for col, value in enumerate(vals):
                 item = QTableWidgetItem(str(value))
-                if col < 4:
+                if col < 4 or col == 6:
                     item.setFlags(item.flags() & ~item.flags().ItemIsEditable)
                 if col == 4 and s.get("locked_text", False):
                     item.setToolTip("Text pochází z českého SRT. Po ruční úpravě se odemkne.")
@@ -2729,12 +2771,12 @@ class MainWindow(QMainWindow):
             selected = s.get("voice_profile", "")
             idx = combo.findData(selected)
             combo.setCurrentIndex(idx if idx >= 0 else 0)
-            self.table.setCellWidget(row, 6, combo)
+            self.table.setCellWidget(row, 7, combo)
             combo.currentIndexChanged.connect(lambda _: self._guide_draft_changed())
 
             status_item = QTableWidgetItem(self._status_for_segment(s))
             status_item.setFlags(status_item.flags() & ~status_item.flags().ItemIsEditable)
-            self.table.setItem(row, 7, status_item)
+            self.table.setItem(row, 8, status_item)
         self.table.blockSignals(False)
         self._filling_scenario_table = False
         self._scenario_selection_changed(self.table.currentRow(), 0, -1, -1)
