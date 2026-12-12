@@ -10,7 +10,7 @@ from .models import DubbingSegment
 SCENARIO_VERSION = 1
 SCENARIO_FIELDS = (
     "id", "start", "end", "source_text", "draft_czech", "czech_text",
-    "delivery", "locked_text", "voice_profile", "seed_variant",
+    "delivery", "locked_text", "voice_profile", "speaker", "seed_variant",
 )
 
 
