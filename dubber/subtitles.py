@@ -10,6 +10,9 @@ from .models import SubtitleCue, DubbingSegment, ts_to_seconds
 
 _TIME_RE = re.compile(r"(?P<a>\d{2}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*(?P<b>\d{2}:\d{2}:\d{2}[,.]\d{3})")
 _SENTENCE_END_RE = re.compile(r"[.!?…][\"')\]]?$")
+# The explicit labels in Descript exports occur only when the speaker changes.
+# Limit the pattern to an initial standalone label, not arbitrary dialogue text.
+_DESCRIPT_SPEAKER_RE = re.compile(r"^(?P<speaker>[\w][\w .'-]{0,48}):\s+(?P<text>.+)$", re.UNICODE)
 
 
 def read_text_file(path: str | Path) -> str:
@@ -176,6 +179,7 @@ def parse_descript_vtt(path: str | Path) -> tuple[list[SubtitleCue], list[TimedC
         raise ValueError("Soubor neobsahuje platnou hlavičku WEBVTT.")
     cues: list[SubtitleCue] = []
     chunks: list[TimedChunk] = []
+    current_speaker = ""
     for block in re.split(r"\n\s*\n", raw.strip()):
         lines = [line.strip() for line in block.splitlines() if line.strip()]
         if not lines or lines[0] in {"WEBVTT", "NOTE"} or lines[0].startswith(("NOTE ", "STYLE", "REGION")):
@@ -190,6 +194,12 @@ def parse_descript_vtt(path: str | Path) -> tuple[list[SubtitleCue], list[TimedC
             raise ValueError(f"VTT obsahuje neplatný časový úsek {start:.3f}–{end:.3f}.")
         payload = " ".join(lines[time_i + 1:])
         parts = _VTT_INLINE_RE.split(payload)
+        # A speaker label belongs to metadata, not to synthesized speech.
+        # Preserve timing, including for karaoke-style word timestamps.
+        match_speaker = _DESCRIPT_SPEAKER_RE.match(parts[0])
+        if match_speaker:
+            current_speaker = match_speaker.group("speaker").strip()
+            parts[0] = match_speaker.group("text")
         cursor = start
         texts: list[str] = []
         cue_index = len(cues)
@@ -204,7 +214,7 @@ def parse_descript_vtt(path: str | Path) -> tuple[list[SubtitleCue], list[TimedC
             cursor = next_time
         clean = " ".join(texts).strip()
         if clean:
-            cues.append(SubtitleCue(len(cues) + 1, start, end, clean))
+            cues.append(SubtitleCue(len(cues) + 1, start, end, clean, current_speaker))
         # Empty cues contribute no segments.
     if not cues:
         raise ValueError("VTT neobsahuje žádné použitelné titulky.")
@@ -234,6 +244,7 @@ def build_descript_vtt_segments(
                 start=start,
                 end=end,
                 source_text=value,
+                speaker=cue.speaker,
             ))
 
     for cue_index, cue in enumerate(cues):
