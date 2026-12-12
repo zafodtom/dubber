@@ -2681,7 +2681,8 @@ class MainWindow(QMainWindow):
 
     def _assign_voices_to_speakers(self) -> None:
         """Map named Descript speakers to reference profiles in one operation."""
-        speaker_names = sorted({str(s.get("speaker") or "").strip() for s in self.segments} - {""})
+        current_segments = self._table_to_segments()
+        speaker_names = sorted({str(s.get("speaker") or "").strip() for s in current_segments} - {""})
         if not speaker_names:
             QMessageBox.information(self, APP_NAME,
                 "Ve scénáři nejsou označení mluvčí. Použijte Descript VTT s volbou Show speakers.")
@@ -2694,7 +2695,7 @@ class MainWindow(QMainWindow):
             return
         choice_by_speaker = {}
         for speaker in speaker_names:
-            rows = [i for i, seg in enumerate(self.segments) if seg.get("speaker") == speaker]
+            rows = [i for i, seg in enumerate(current_segments) if seg.get("speaker") == speaker]
             current = self.table.cellWidget(rows[0], 7)
             previous = current.currentData() if isinstance(current, QComboBox) else ""
             choices = ["(výchozí hlas)"] + names
@@ -2706,7 +2707,7 @@ class MainWindow(QMainWindow):
                 return
             choice_by_speaker[speaker] = "" if name == "(výchozí hlas)" else name
         changed = 0
-        for row, seg in enumerate(self.segments):
+        for row, seg in enumerate(current_segments):
             if seg.get("speaker") in choice_by_speaker:
                 combo = self.table.cellWidget(row, 7)
                 if isinstance(combo, QComboBox):
@@ -2723,6 +2724,9 @@ class MainWindow(QMainWindow):
             item = dict(base)
             item["czech_text"] = self.table.item(row, 4).text().strip() if self.table.item(row, 4) else ""
             item["delivery"] = self.table.item(row, 5).text().strip() if self.table.item(row, 5) else ""
+            speaker_combo = self.table.cellWidget(row, 6)
+            if isinstance(speaker_combo, QComboBox):
+                item["speaker"] = speaker_combo.currentData() or ""
             combo = self.table.cellWidget(row, 7)
             if isinstance(combo, QComboBox):
                 item["voice_profile"] = combo.currentData() or ""
@@ -2745,6 +2749,7 @@ class MainWindow(QMainWindow):
         self.table.blockSignals(True)
         self.segments = segments
         profiles = sorted(self.profile_store.available())
+        speakers = sorted({str(s.get("speaker") or "").strip() for s in segments} - {""})
         self.table.setRowCount(len(segments))
         for row, s in enumerate(segments):
             vals = [
@@ -2763,6 +2768,15 @@ class MainWindow(QMainWindow):
                 if col == 4 and s.get("locked_text", False):
                     item.setToolTip("Text pochází z českého SRT. Po ruční úpravě se odemkne.")
                 self.table.setItem(row, col, item)
+
+            speaker_combo = QComboBox()
+            speaker_combo.addItem("(neurčeno)", "")
+            for speaker in speakers:
+                speaker_combo.addItem(speaker, speaker)
+            selected_speaker = str(s.get("speaker") or "")
+            speaker_combo.setCurrentIndex(max(0, speaker_combo.findData(selected_speaker)))
+            self.table.setCellWidget(row, 6, speaker_combo)
+            speaker_combo.currentIndexChanged.connect(lambda _: self._guide_draft_changed())
 
             combo = QComboBox()
             combo.addItem("(výchozí)", "")
