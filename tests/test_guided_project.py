@@ -1,6 +1,6 @@
 from pathlib import Path
 import pytest
-from dubber.guided_project import save_checkpoint, load_checkpoint, reading_cues, publish_outputs, ORIGINAL, READING
+from dubber.guided_project import save_checkpoint, load_checkpoint, scenario_digest, reading_cues, publish_outputs, ORIGINAL, READING
 
 def test_checkpoint(tmp_path):
     video = tmp_path / "source.mp4"
@@ -35,3 +35,30 @@ def test_publish(tmp_path):
     assert (tmp_path / "Example.en.srt").read_text() == "en"
     assert (tmp_path / "Example.cs.srt").read_text() == "cs"
     assert video.exists()
+
+
+def test_review_fingerprint_survives_reload_and_detects_text_changes(tmp_path):
+    video = tmp_path / "test.mp4"
+    video.write_bytes(b"movie")
+    params = dict(video=str(video), output_dir=str(tmp_path / "Output"),
+                  xtts_profile="TestVoice", tts_provider="moss")
+    rows = [dict(id="040", start=1.0, end=4.0, source_text="Hello",
+                 czech_text="Ahoj.", voice_profile="", seed_variant=0)]
+    save_checkpoint(params, rows, reviewed=True)
+    state = load_checkpoint(params)
+    assert state["reviewed_digest"] == scenario_digest(state["segments"])
+    edited = state["segments"]
+    edited[0]["czech_text"] = "Dobrý den."
+    assert state["reviewed_digest"] != scenario_digest(edited)
+    save_checkpoint(params, edited, reviewed=False)
+    assert load_checkpoint(params)["reviewed_digest"] == ""
+
+
+def test_legacy_checkpoint_does_not_count_as_approved(tmp_path):
+    video = tmp_path / "test.mp4"
+    video.write_bytes(b"movie")
+    params = dict(video=str(video), output_dir=str(tmp_path / "Output"),
+                  xtts_profile="TestVoice", tts_provider="moss")
+    rows = [dict(id="040", start=1.0, end=2.0, source_text="Hi", czech_text="Ahoj")]
+    save_checkpoint(params, rows)
+    assert not load_checkpoint(params).get("reviewed_digest")

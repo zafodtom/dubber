@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import shutil
 import textwrap
@@ -40,12 +41,27 @@ def input_identity(params):
     return identity
 
 
-def save_checkpoint(params, segments, phase="prepared"):
+def scenario_digest(segments):
+    """Fingerprint exactly the editable dubbing content exported to Kaggle."""
+    rows = []
+    for item in segments:
+        row = {key: item.get(key, "") for key in
+               ("id", "source_text", "czech_text", "delivery", "voice_profile")}
+        row["start"] = float(item["start"])
+        row["end"] = float(item["end"])
+        row["seed_variant"] = max(0, int(item.get("seed_variant", 0)))
+        rows.append(row)
+    content = json.dumps(rows, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def save_checkpoint(params, segments, phase="prepared", reviewed=False):
     out = Path(params["output_dir"])
     out.mkdir(parents=True, exist_ok=True)
     data = make_scenario(params["video"], segments)
     data.update(phase=phase, inputs=input_identity(params),
-                profile=params["xtts_profile"], provider=params["tts_provider"])
+                profile=params["xtts_profile"], provider=params["tts_provider"],
+                reviewed_digest=scenario_digest(segments) if reviewed else "")
     atomic_text(out / STATE, json.dumps(data, ensure_ascii=False, indent=2))
 
 
