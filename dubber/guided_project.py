@@ -7,6 +7,7 @@ import os
 import shutil
 import textwrap
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from .models import DubbingSegment, seconds_to_ts
@@ -166,6 +167,15 @@ def publish_outputs(params, result):
             tmp = dst.with_name(dst.name + "." + uuid.uuid4().hex + ".tmp")
             staged.append((tmp, dst))
             shutil.copyfile(src, tmp)
+        # Corrections must never silently erase the last published movie.
+        existing = [dst for dst in targets if dst.is_file()]
+        if existing:
+            history = out / "history" / (
+                datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+            )
+            history.mkdir(parents=True, exist_ok=False)
+            for previous in existing:
+                shutil.copy2(previous, history / previous.name)
         for tmp, dst in staged:
             os.replace(tmp, dst)
     finally:
