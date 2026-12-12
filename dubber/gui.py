@@ -17,17 +17,20 @@ from dataclasses import asdict
 from pathlib import Path
 
 import keyring
-from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QScrollArea, QSpinBox, QTableWidget,
+    QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QScrollArea, QSlider, QSpinBox, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from . import __version__
 from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
+from .review import ISSUE_TYPES, load_review, save_review
 from .project_layout import discover_project
 from .guided_project import save_checkpoint, load_checkpoint, prepare_reading, publish_outputs, input_identity, scenario_digest, READING, ORIGINAL
 from .voice_clip import VoiceClipDialog, extract_voice_clip
@@ -358,6 +361,9 @@ class MainWindow(QMainWindow):
         self._guide_reading_ready = False
         self._guide_cloud_ready = False
         self._guide_review_digest = ""
+        self._review_video_path = ""
+        self._review_notes = {}
+        self._review_media_loaded = False
         self._build_ui()
         self._load_settings()
         self._refresh_profiles()
@@ -931,6 +937,7 @@ class MainWindow(QMainWindow):
         self.status = QLabel("Připraveno.")
         outer.addWidget(self.status)
         self._build_guide()
+        self._build_review()
         self.tabs.currentChanged.connect(lambda _: self._guide_visibility())
         self._advanced_controls = [self.prepare_btn, self.render_btn, self.rebuild_btn, self.repair_btn, self.full_btn, self.cloud_export_btn, self.cloud_import_btn]
         self._guide_visibility()
