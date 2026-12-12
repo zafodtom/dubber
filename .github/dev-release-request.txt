@@ -1,0 +1,1 @@
+Dubber wizard-first UI preview; fix incorrect advanced-view test assertion and ensure Continue is disabled during background processing. Source PR #10, based on PR #9/#8/#7.
