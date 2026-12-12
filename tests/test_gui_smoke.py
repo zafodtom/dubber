@@ -453,7 +453,6 @@ def test_video_review_can_mark_and_reopen_issues_without_modifying_scenario(tmp_
     assert window.review_player.source().isLocalFile()
 
     # Persist across re-opening the identical output video.
-    window.review_note.clear()
     assert window._review_open_video(str(video))
     assert "špatná výslovnost" in window.review_note.toPlainText()
     window._review_edit_script()
@@ -485,6 +484,96 @@ def test_video_review_selects_relevant_segment_from_playback_position(tmp_path, 
     monkeypatch.setattr(window.review_player, "setPosition", lambda value: None)
     window._review_select_current()
     assert window.review_segment.currentData() == "001"
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_review_notes_autosave_on_switch_and_close(tmp_path, monkeypatch):
+    from dubber.review import load_review, review_path
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._fill_table([
+        {"id": "000", "start": 0.0, "end": 2.0, "source_text": "One", "czech_text": "Jedna"},
+        {"id": "001", "start": 2.0, "end": 4.0, "source_text": "Two", "czech_text": "Dvě"},
+    ])
+    video = tmp_path / "final.mp4"
+    video.write_bytes(b"mp4")
+    assert window._review_open_video(str(video))
+    window.review_segment.setCurrentIndex(0)
+    window.review_note.setPlainText("Zde chybná výslovnost.")
+    window.review_segment.setCurrentIndex(1)  # saves previous line
+    assert load_review(video)["000"]["note"] == "Zde chybná výslovnost."
+    window.review_note.setPlainText("Špatné časování.")
+    window.review_type.setCurrentIndex(window.review_type.findData("timing"))
+    window.close()  # flushes second line even without pressing Save
+    assert load_review(video)["001"]["type"] == "timing"
+    assert review_path(video).is_file()
+    assert str(review_path(video)) in window.review_saved_path.text()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_video_review_audio_tracks_are_labelled_in_actual_order(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    # Do not require a multimedia decoder in this UI-only regression.
+    monkeypatch.setattr(window.review_player, "audioTracks", lambda: [{}, {}, {}])
+    monkeypatch.setattr(window.review_player, "activeAudioTrack", lambda: 0)
+    window._review_update_tracks()
+    assert [window.review_tracks.itemText(i) for i in range(3)] == [
+        "1. Český mix", "2. Originál", "3. Český dabing",
+    ]
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_open_project_folder_restores_scenario_and_finished_video(tmp_path, monkeypatch):
+    from dubber.guided_project import save_checkpoint
+    from dubber.review import save_review
+    monkeypatch.setenv("APPDATA", str(tmp_path / "settings"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "settings"))
+    app = QApplication.instance() or QApplication([])
+    root = tmp_path / "DubProject"
+    inp = root / "Input"
+    out = root / "Output"
+    inp.mkdir(parents=True)
+    out.mkdir()
+    video = inp / "demo.mp4"
+    video.write_bytes(b"video")
+    en = inp / "demo.en.srt"
+    en.write_text("test", encoding="utf-8")
+    params = {
+        "video": str(video),
+        "en_srt": str(en),
+        "output_dir": str(out),
+        "xtts_profile": "TestVoice", "tts_provider": "moss",
+    }
+    save_checkpoint(params, [
+        {"id": "000", "start": 0, "end": 2,
+         "source_text": "Hello!", "czech_text": "Ahoj!"},
+    ], reviewed=True)
+    finished = root / "demo_CZE_DUB.mp4"
+    finished.write_bytes(b"finished")
+    save_review(finished, {
+        "000": {"type": "pronunciation", "note": "Vysloveno špatně", "position_ms": 700},
+    })
+    window = MainWindow()
+    assert window._apply_project_folder(str(root))
+    assert window.table.rowCount() == 1
+    assert window.table.item(0, 4).text() == "Ahoj!"
+    assert window._review_video_path == str(finished.resolve())
+    assert window.review_issues.rowCount() == 1
+    assert window.review_note.toPlainText() == "Vysloveno špatně"
+    assert window._guide_ready is True
     window.close()
     window.deleteLater()
     app.processEvents()
