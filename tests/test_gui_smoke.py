@@ -423,3 +423,69 @@ def test_scenario_editor_updates_selected_czech_line_and_supports_column_resize(
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+def test_video_review_can_mark_and_reopen_issues_without_modifying_scenario(tmp_path, monkeypatch):
+    from dubber.review import load_review
+    from PySide6.QtMultimedia import QMediaPlayer
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._fill_table([
+        {"id": "040", "start": 2.0, "end": 4.5,
+         "source_text": "The original.", "czech_text": "Původní překlad."},
+        {"id": "041", "start": 4.7, "end": 6.3,
+         "source_text": "Second.", "czech_text": "Druhá věta."},
+    ])
+    video = tmp_path / "test_dubbed.mp4"
+    video.write_bytes(b"fake video; only persistence and UI routing are under test")
+    original_text = window.table.item(0, 4).text()
+    assert window._review_open_video(str(video))
+    window.review_segment.setCurrentIndex(0)
+    window.review_type.setCurrentIndex(window.review_type.findData("pronunciation"))
+    window.review_note.setPlainText("Zde je špatná výslovnost.")
+    window._review_save_issue()
+    assert load_review(video)["040"]["type"] == "pronunciation"
+    assert window.review_issues.rowCount() == 1
+    assert window.table.item(0, 4).text() == original_text
+    assert window.review_player.source().isLocalFile()
+
+    # Persist across re-opening the identical output video.
+    window.review_note.clear()
+    assert window._review_open_video(str(video))
+    assert "špatná výslovnost" in window.review_note.toPlainText()
+    window._review_edit_script()
+    assert window.tabs.currentIndex() == 1
+    assert window.table.currentRow() == 0
+    assert window.scenario_czech.toPlainText() == original_text
+    window._review_remove_issue()
+    assert load_review(video) == {}
+    window.review_player.stop()
+    window.review_player.setSource(window.review_player.source().__class__())
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_video_review_selects_relevant_segment_from_playback_position(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._fill_table([
+        {"id": "000", "start": 0.0, "end": 2.0,
+         "source_text": "One", "czech_text": "Jedna"},
+        {"id": "001", "start": 2.5, "end": 4.0,
+         "source_text": "Two", "czech_text": "Dvě"},
+    ])
+    monkeypatch.setattr(window.review_player, "position", lambda: 3000)
+    monkeypatch.setattr(window.review_player, "setPosition", lambda value: None)
+    window._review_select_current()
+    assert window.review_segment.currentData() == "001"
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
