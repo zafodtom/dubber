@@ -1,0 +1,3 @@
+Dubber updater preview: dev version detection, GitHub prerelease publishing and one-click verified updater.
+Source: feature/dev-release-updater (PR #7)
+Do not merge this marker into main.
