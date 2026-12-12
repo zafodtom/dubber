@@ -192,3 +192,37 @@ def test_single_regeneration_uses_dedicated_worker_mode(tmp_path, monkeypatch):
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+
+def test_installed_updater_preserves_open_scenario_before_launch(tmp_path, monkeypatch):
+    import json
+    from PySide6.QtWidgets import QMessageBox
+    import dubber.gui as gui
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.video.setText(str(tmp_path / "source.mp4"))
+    window._fill_table([{
+        "id": "040", "start": 2.0, "end": 4.0,
+        "source_text": "Original.", "draft_czech": "Původní.",
+        "czech_text": "Opravená replika.", "seed_variant": 3,
+    }])
+    window._downloaded_update = str(tmp_path / "DUBBER_Setup_0.3.6-dev.4.exe")
+    launched = []
+    monkeypatch.setattr(gui.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kw: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(gui.subprocess, "Popen", lambda *args, **kwargs: launched.append(args[0]))
+    window._install_downloaded_update()
+
+    recovery = list((tmp_path / "Dubber").glob("update-recovery-*.json"))
+    assert len(recovery) == 1
+    snapshot = json.loads(recovery[0].read_text(encoding="utf-8"))
+    assert snapshot["segments"][0]["czech_text"] == "Opravená replika."
+    assert snapshot["segments"][0]["seed_variant"] == 3
+    assert launched == [[str(tmp_path / "DUBBER_Setup_0.3.6-dev.4.exe")]]
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
