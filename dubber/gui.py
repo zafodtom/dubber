@@ -334,6 +334,7 @@ class MainWindow(QMainWindow):
         self.auto_update.setChecked(True)
         self._update_thread = None
         self._downloaded_update = None
+        self._offered_update = None
         self._update_progress_dialog = None
         self._update_download_active = False
         self._update_had_error = False
@@ -367,7 +368,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(2000, lambda: self._check_updates(True))
 
     def _check_updates(self, silent=False):
-        if self._update_thread is not None:
+        if self._update_thread is not None or self._update_download_active:
             return
         self._update_silent = silent
         self._offered_update = None
