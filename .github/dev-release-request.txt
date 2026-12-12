@@ -1,0 +1,1 @@
+Dubber wizard-first UI: move advanced shared footer buttons into settings, open Wizard by default, context-sensitive Continue actions and streamlined scenario review. Builds on PR #9/#8/#7.
