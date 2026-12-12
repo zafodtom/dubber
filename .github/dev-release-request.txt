@@ -1,0 +1,2 @@
+Updater smoke test #2. No functional changes; verify installed v0.3.6-dev.43 upgrades to next signed-checksum development prerelease via in-app update prompt.
+Source: PR #7 feature/dev-release-updater.
