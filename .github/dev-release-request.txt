@@ -1,0 +1,1 @@
+Dubber PR #9 review improvements: corrected audio track order mix/original/CS, automatic active segment tracking, restore scenario and rendered MP4 when opening projects, autosave review notes, visible note file path.
