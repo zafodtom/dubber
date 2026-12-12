@@ -1996,6 +1996,21 @@ class MainWindow(QMainWindow):
                     self.guide_reading_status.setText(
                         "Čtenářské titulky: " + ("hotovo" if self._guide_reading_ready else "nepřipraveny")
                     )
+                else:
+                    # Upgrade a historical scenario to a resumable checkpoint
+                    # only when the original project inputs and voice are valid.
+                    try:
+                        params = self._guide_params()
+                        save_checkpoint(params, self._table_to_segments())
+                        self._guide_input_snapshot = input_identity(params)
+                        self._guide_ready = True
+                        self._guide_reading_ready = all(
+                            (project.output_dir / name).is_file()
+                            for name in (READING, ORIGINAL)
+                        )
+                        self._log("Projekt: starší scénář převeden na obnovitelný checkpoint.")
+                    except (OSError, ValueError, KeyError) as exc:
+                        self._log(f"Starší scénář je otevřen pro úpravy; k obnovení Kaggle je třeba doplnit podklady: {exc}")
                 self._guide_review_status_update()
                 self._log(f"Projekt: obnoveno {len(self.segments)} českých replik.")
             else:
