@@ -14,10 +14,14 @@ MAX_INSTALLER = 500 * 1024 * 1024
 
 
 def version_tuple(value):
-    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", value)
+    """Sort final X.Y.Z above X.Y.Z-dev.N, but below the next patch."""
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-dev\.(\d+))?", value)
     if not match:
         raise ValueError("Nepodporovaný formát verze.")
-    return tuple(map(int, match.groups()))
+    major, minor, patch, dev_number = match.groups()
+    return (int(major), int(minor), int(patch),
+            0 if dev_number is not None else 1,
+            int(dev_number) if dev_number is not None else 0)
 
 
 def request(url):
@@ -37,7 +41,11 @@ def select_update(releases, current, development=False):
             continue
         if ver <= version_tuple(current):
             continue
-        name = "DUBBER_Setup_" + ".".join(map(str, ver)) + ".exe"
+        # Match the installer to its exact release tag, including -dev.N.
+        version = tag[1:] if tag.startswith("v") else tag
+        if "-dev." in version and not release.get("prerelease"):
+            continue
+        name = "DUBBER_Setup_" + version + ".exe"
         assets = {x.get("name"): x for x in release.get("assets", [])}
         if name not in assets:
             continue
@@ -62,7 +70,7 @@ def select_update(releases, current, development=False):
         size = installer.get("size", 0)
         if not isinstance(size, int) or not 0 < size <= MAX_INSTALLER:
             continue
-        candidates.append((ver, {"version": ".".join(map(str,ver)),
+        candidates.append((ver, {"version": version,
                           "name": name, "url": expected, "size": size,
                           "checksum_url": checksum_url, "checksum": checksum_value,
                           "prerelease": bool(release.get("prerelease"))}))
@@ -85,7 +93,7 @@ def download_update(update, directory=None, progress=None):
             raise ValueError("Neplatný zdroj kontrolního součtu.")
     elif not isinstance(checksum_value, str) or not re.fullmatch(r"[a-f0-9]{64}", checksum_value):
         raise ValueError("Chybí důvěryhodný SHA-256 kontrolní součet.")
-    if not re.fullmatch(r"DUBBER_Setup_\d+\.\d+\.\d+\.exe", update["name"]):
+    if not re.fullmatch(r"DUBBER_Setup_\d+\.\d+\.\d+(?:-dev\.\d+)?\.exe", update["name"]):
         raise ValueError("Neplatný název instalátoru.")
     if checksum_url:
         with request(checksum_url) as response:
