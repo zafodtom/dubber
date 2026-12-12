@@ -26,6 +26,7 @@ class SubtitleCue:
     start: float
     end: float
     text: str
+    speaker: str = ""
 
 
 @dataclass(slots=True)
@@ -45,6 +46,7 @@ class DubbingSegment:
     fallback_used: bool = False
     fallback_reason: str = ""
     voice_profile: str = ""
+    speaker: str = ""
     cache_key: str = ""
     cache_hit: bool = False
     seed_variant: int = 0

@@ -240,3 +240,27 @@ def test_alternate_seed_uses_distinct_cache_identity() -> None:
     assert "seed_variant" not in primary
     assert alternative["seed_variant"] == 1
     assert pipe.cache.key(primary) != pipe.cache.key(alternative)
+
+
+def test_prepare_multispeaker_descript_keeps_speaker_identity_after_translation(tmp_path, monkeypatch):
+    vtt = tmp_path / "multispeaker.en.vtt"
+    vtt.write_text(
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:03.000\nmom: Hello daughter.\n\n"
+        "00:00:03.200 --> 00:00:04.000\nHow are you?\n\n"
+        "00:00:05.000 --> 00:00:07.000\ndaughter: Hello mom.\n",
+        encoding="utf-8",
+    )
+    pipe = _pipe()
+    monkeypatch.setattr(pipe.ai, "polish_segments",
+        lambda segments, *args, **kwargs: [
+            setattr(s, "czech_text", f"Překlad {i}.") for i, s in enumerate(segments)
+        ])
+    segments, _ = pipe.prepare(
+        en_srt="", cz_srt=None, transcript_en_path=None,
+        transcript_cz_path=None, en_vtt=str(vtt)
+    )
+    assert [s.speaker for s in segments] == ["mom", "mom", "daughter"]
+    assert segments[0].source_text == "Hello daughter."
+    assert segments[2].source_text == "Hello mom."
+    assert [s.czech_text for s in segments] == ["Překlad 0.", "Překlad 1.", "Překlad 2."]

@@ -725,3 +725,32 @@ def test_rebuild_releases_media_source_before_worker_publish(tmp_path, monkeypat
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+def test_descript_speaker_selection_is_editable_and_persisted(tmp_path, monkeypatch):
+    from dubber.guided_project import scenario_digest
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._fill_table([
+        {"id": "000", "start": 1.0, "end": 2.0, "source_text": "Hi",
+         "czech_text": "Ahoj.", "speaker": "mom"},
+        {"id": "001", "start": 2.0, "end": 3.0, "source_text": "Hello",
+         "czech_text": "Nazdar.", "speaker": "daughter"},
+    ])
+    assert window.table.columnCount() == 9
+    assert window.table.cellWidget(0, 6).currentData() == "mom"
+    assert window.table.cellWidget(1, 6).currentData() == "daughter"
+    assert window.table.cellWidget(1, 6).findData("mom") >= 0
+    before = scenario_digest(window._table_to_segments())
+    window.table.cellWidget(1, 6).setCurrentIndex(
+        window.table.cellWidget(1, 6).findData("mom")
+    )
+    rows = window._table_to_segments()
+    assert [row["speaker"] for row in rows] == ["mom", "mom"]
+    assert before != scenario_digest(rows)
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
