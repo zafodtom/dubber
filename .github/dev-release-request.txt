@@ -1,0 +1,2 @@
+Retry updater preview: pinned FFmpeg 9.1 LGPL shared release asset and SHA-256; upload packaged license notices.
+Source: PR #7 feature/dev-release-updater.
