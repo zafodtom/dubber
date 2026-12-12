@@ -1031,7 +1031,12 @@ class MainWindow(QMainWindow):
             self.review_type.addItem(label, code)
         issue_line.addWidget(self.review_type)
         lay.addLayout(issue_line)
-
+        lay.addWidget(QLabel("Český text této repliky – uprav přímo během přehrávání:"))
+        self.review_czech = QPlainTextEdit()
+        self.review_czech.setMaximumHeight(84)
+        self.review_czech.setPlaceholderText("Vyberte repliku ve videu nebo ze seznamu.")
+        self.review_czech.textChanged.connect(self._review_czech_edited)
+        lay.addWidget(self.review_czech)
         lay.addWidget(QLabel("Poznámka k opravě (např. špatně vyslovené slovo):"))
         self.review_note = QPlainTextEdit()
         self.review_note.setPlaceholderText("Co je v této replice špatně a co má být opraveno?")
@@ -1044,12 +1049,15 @@ class MainWindow(QMainWindow):
         self.review_save_btn.clicked.connect(self._review_save_issue)
         self.review_remove_btn = QPushButton("Odebrat označení")
         self.review_remove_btn.clicked.connect(self._review_remove_issue)
-        self.review_edit_btn = QPushButton("Upravit český text repliky…")
+        self.review_edit_btn = QPushButton("Otevřít celý scénář…")
         self.review_edit_btn.clicked.connect(self._review_edit_script)
+        self.review_prepare_fixes_btn = QPushButton("Připravit opravy označených replik →")
+        self.review_prepare_fixes_btn.clicked.connect(self._review_prepare_fixes)
         actions.addWidget(self.review_save_btn)
         actions.addWidget(self.review_remove_btn)
         actions.addWidget(self.review_edit_btn)
         actions.addStretch(1)
+        actions.addWidget(self.review_prepare_fixes_btn)
         lay.addLayout(actions)
 
         self.review_issues = QTableWidget(0, 4)
@@ -1060,7 +1068,7 @@ class MainWindow(QMainWindow):
         self.review_issues.setMinimumHeight(115)
         self.review_issues.cellClicked.connect(self._review_jump_to_issue)
         lay.addWidget(self.review_issues, 2)
-        self.review_status = QLabel("Otevřete vytvořené MP4. Poznámky se ukládají vedle videa do *_review.json.")
+        self.review_status = QLabel("Otevřete hotové MP4. Poznámky se ukládají do projektové složky Output.")
         lay.addWidget(self.review_status)
         review_saved = QHBoxLayout()
         self.review_saved_path = QLabel("Soubor poznámek: žádný")
@@ -1091,6 +1099,8 @@ class MainWindow(QMainWindow):
         self.review_save_btn.setEnabled(has_video and has_segment)
         self.review_remove_btn.setEnabled(has_video and has_segment)
         self.review_edit_btn.setEnabled(has_segment)
+        self.review_czech.setEnabled(has_segment)
+        self.review_prepare_fixes_btn.setEnabled(has_video and bool(self._review_notes or self.segments))
         self.review_at_position_btn.setEnabled(has_video and bool(self.segments))
         self.review_show_folder.setEnabled(has_video)
 
@@ -1129,7 +1139,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, f"Video nebylo nalezeno: {filename}")
             return False
         try:
-            issues = load_review(video)
+            issues = load_review(video, self._review_output_dir(video))
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             QMessageBox.warning(self, APP_NAME, f"Nelze načíst poznámky k videu: {exc}")
             return False
@@ -1140,8 +1150,9 @@ class MainWindow(QMainWindow):
         self._review_notes = issues
         self._review_note_id = None
         self._review_note_dirty = False
-        self.review_saved_path.setText(f"Soubor poznámek: {review_path(video)}")
-        self.review_saved_path.setToolTip(str(review_path(video)))
+        saved = review_path(video, self._review_output_dir(video))
+        self.review_saved_path.setText(f"Soubor poznámek: {saved}")
+        self.review_saved_path.setToolTip(str(saved))
         self.review_filename.setText(video.name)
         self.review_filename.setToolTip(str(video))
         self.review_player.setSource(QUrl.fromLocalFile(str(video.resolve())))
@@ -1150,7 +1161,7 @@ class MainWindow(QMainWindow):
         self._review_set_enabled()
         self.review_status.setText(
             f"Video otevřeno. Označených replik: {len(issues)}. "
-            f"Poznámky se automaticky ukládají do {review_path(video).name}."
+            f"Poznámky se automaticky ukládají do {saved}."
         )
         return True
 
@@ -1224,8 +1235,34 @@ class MainWindow(QMainWindow):
         self.review_note.setPlainText(note.get("note", ""))
         self.review_note.blockSignals(False)
         self.review_type.blockSignals(False)
+        self.review_czech.blockSignals(True)
+        text = self.table.item(index, 4) if 0 <= index < len(self.segments) else None
+        self.review_czech.setPlainText(text.text() if text else "")
+        self.review_czech.blockSignals(False)
         self._review_note_dirty = False
         self._review_set_enabled()
+
+    def _review_output_dir(self, video=None):
+        video = Path(video or self._review_video_path)
+        output = Path(self.output.text()) if self.output.text() else None
+        if output is not None and output.name.casefold() == "output":
+            if video.parent.resolve() in (output.resolve(), output.parent.resolve()):
+                return output
+        return None
+
+    def _review_czech_edited(self):
+        row = self.review_segment.currentIndex()
+        if row < 0 or row >= len(self.segments):
+            return
+        item = self.table.item(row, 4)
+        if item is not None:
+            value = self.review_czech.toPlainText()
+            if value != item.text():
+                item.setText(value)  # triggers the existing checkpoint/autosave
+                self.review_segment.setItemText(
+                    row, f"{self.segments[row]['id']}  {value[:65]}"
+                )
+                self.review_status.setText("Český text změněn – při opravě se znovu vytvoří jen potřebné hlasy.")
 
     def _review_note_edited(self, *_):
         if not self._review_video_path or self._review_note_id is None:
@@ -1248,11 +1285,11 @@ class MainWindow(QMainWindow):
             "position_ms": self.review_player.position(),
         }
         try:
-            path = save_review(self._review_video_path, notes)
+            path = save_review(self._review_video_path, notes, self._review_output_dir())
         except (OSError, ValueError) as exc:
             self.review_status.setText(f"POZOR – poznámka není uložená: {exc}")
             return False
-        self._review_notes = load_review(self._review_video_path)
+        self._review_notes = load_review(self._review_video_path, self._review_output_dir())
         self._review_note_dirty = False
         self._review_refresh_issues()
         self.review_status.setText(
@@ -1262,7 +1299,7 @@ class MainWindow(QMainWindow):
 
     def _review_show_saved_folder(self):
         if self._review_video_path:
-            path = review_path(self._review_video_path)
+            path = review_path(self._review_video_path, self._review_output_dir())
             if path.parent.is_dir():
                 os.startfile(str(path.parent))
 
@@ -1322,7 +1359,7 @@ class MainWindow(QMainWindow):
         notes = dict(self._review_notes)
         del notes[str(sid)]
         try:
-            save_review(self._review_video_path, notes)
+            save_review(self._review_video_path, notes, self._review_output_dir())
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, APP_NAME, f"Poznámku nelze odstranit: {exc}")
             return
@@ -1331,7 +1368,7 @@ class MainWindow(QMainWindow):
         self._review_note_timer.stop()
         self._review_refresh_issues()
         self._review_segment_changed(self.review_segment.currentIndex())
-        self.review_status.setText(f"Označení odebráno. Uloženo do {review_path(self._review_video_path)}")
+        self.review_status.setText(f"Označení odebráno. Uloženo do {review_path(self._review_video_path, self._review_output_dir())}")
 
     def _review_refresh_issues(self):
         self.review_issues.setRowCount(len(self._review_notes))
