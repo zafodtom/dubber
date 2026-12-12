@@ -192,3 +192,125 @@ def test_single_regeneration_uses_dedicated_worker_mode(tmp_path, monkeypatch):
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+
+def test_installed_updater_preserves_open_scenario_before_launch(tmp_path, monkeypatch):
+    import json
+    from PySide6.QtWidgets import QMessageBox
+    import dubber.gui as gui
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.video.setText(str(tmp_path / "source.mp4"))
+    window._fill_table([{
+        "id": "040", "start": 2.0, "end": 4.0,
+        "source_text": "Original.", "draft_czech": "Původní.",
+        "czech_text": "Opravená replika.", "seed_variant": 3,
+    }])
+    window._downloaded_update = str(tmp_path / "DUBBER_Setup_0.3.6-dev.4.exe")
+    launched = []
+    monkeypatch.setattr(gui.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kw: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(gui.subprocess, "Popen", lambda *args, **kwargs: launched.append(args[0]))
+    window._install_downloaded_update()
+
+    recovery = list((tmp_path / "Dubber").glob("update-recovery-*.json"))
+    assert len(recovery) == 1
+    snapshot = json.loads(recovery[0].read_text(encoding="utf-8"))
+    assert snapshot["segments"][0]["czech_text"] == "Opravená replika."
+    assert snapshot["segments"][0]["seed_variant"] == 3
+    assert launched == [[str(tmp_path / "DUBBER_Setup_0.3.6-dev.4.exe")]]
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+
+def test_updater_offers_install_after_verified_download_even_if_finished_first(tmp_path, monkeypatch):
+    import dubber.gui as gui
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._update_thread = None
+    window._update_download_active = True
+    install_offers = []
+    scheduled = []
+    monkeypatch.setattr(window, "_install_downloaded_update", lambda: install_offers.append(True))
+    monkeypatch.setattr(gui.QTimer, "singleShot", lambda delay, callback: scheduled.append(callback))
+    path = str(tmp_path / "DUBBER_Setup_0.3.6-dev.45.exe")
+    window._update_downloaded(path)
+    assert window._downloaded_update == path
+    assert len(scheduled) == 1
+    scheduled[0]()
+    assert install_offers == [True]
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_updater_reports_download_error_even_if_automatic_check_silent(tmp_path, monkeypatch):
+    import dubber.gui as gui
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._update_download_active = True
+    window._update_silent = True
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+    window._update_error("Network failure")
+    assert warnings and "Network failure" in warnings[0]
+    assert window.status.text() == "Aktualizace selhala."
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_updater_starts_download_on_first_confirmation_after_check_thread_finishes(tmp_path, monkeypatch):
+    """Regression: a modal dialog during result signal used to strand pending downloads."""
+    import dubber.gui as gui
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._update_silent = False
+    window._update_download_active = False
+    events = []
+
+    class FinishedCheckThread:
+        def deleteLater(self):
+            events.append("released")
+
+    window._update_thread = FinishedCheckThread()
+    monkeypatch.setattr(gui.QTimer, "singleShot",
+                        lambda delay, callback: events.append(("scheduled", callback)))
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *args, **kwargs: events.append("confirmed") or QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(window, "_update_start_download",
+                        lambda update: events.append(("download", update["version"])))
+    update = dict(version="0.3.6-dev.48", prerelease=True, size=160 * 1024**2,
+                  name="DUBBER_Setup_0.3.6-dev.48.exe")
+    window._update_found(update)
+    assert events == []  # no modal prompt while check thread still owns its result
+    window._update_done()
+    assert events[0] == "released"
+    assert events[1][0] == "scheduled"
+    assert window._update_thread is None
+    events[1][1]()
+    assert events[2:] == ["confirmed", ("download", "0.3.6-dev.48")]
+    assert window._offered_update is None
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()

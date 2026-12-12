@@ -20,7 +20,7 @@ Generovaná řeč nemusí vždy přesně odpovídat časovému oknu. U obtížn�
 
 - Windows 10 nebo 11
 - Python 3.12/3.13 (pro MOSS samostatné 64bitové prostředí)
-- FFmpeg je zajištěn balíčkem `imageio-ffmpeg`
+- Ve Windows instalátoru je přibalen ověřený LGPL build FFmpeg; zdrojová instalace vyžaduje dostupný FFmpeg.
 - OpenAI API klíč pouze pro překlad/adaptaci textu
 - Dostatek místa a RAM pro lokální hlasový model (MOSS 4B má přibližně 9 GB vah)
 
@@ -35,6 +35,12 @@ Generovaná řeč nemusí vždy přesně odpovídat časovému oknu. U obtížn�
 První použití hlasového enginu může vyžadovat stažení modelu. MOSS je provozován v odděleném procesu na CPU a není součástí samostatného EXE buildu.
 
 Další podrobnosti: [MOSS-TTS](docs/MOSS_INTEGRATION.md) · [XTTS-v2](docs/XTTS.md).
+
+## Aktualizace a vývojové verze
+
+Instalovaná aplikace nabízí **Nápověda → Zkontrolovat aktualizace…**, volbu **Vývojové aktualizace** a kontrolu při spuštění. Vývojová vydání se číslují `X.Y.Z-dev.N` a dostupné instalátory se stahují až po potvrzení a ověření SHA-256. Pokud je otevřený scénář, aplikace před výměnou instalace vytvoří obnovovací snapshot. Pro vydávání testovacích verzí lze použít workflow **Windows installer**.
+
+Podrobnosti a postup vydání: [Aktualizace a testovací verze](docs/UPDATES.md).
 
 ## Vstupy a výstupy
 
