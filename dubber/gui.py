@@ -942,6 +942,286 @@ class MainWindow(QMainWindow):
         self._advanced_controls = [self.prepare_btn, self.render_btn, self.rebuild_btn, self.repair_btn, self.full_btn, self.cloud_export_btn, self.cloud_import_btn]
         self._guide_visibility()
 
+    def _build_review(self):
+        """Review a rendered MP4 without changing the synthesis project/cache."""
+        self.review_tab = QWidget()
+        lay = QVBoxLayout(self.review_tab)
+        lay.addWidget(QLabel("Kontrola hotového dabingu – přehrát, označit chyby a vrátit se k opravám"))
+        controls = QHBoxLayout()
+        self.review_open_btn = QPushButton("Otevřít hotové MP4…")
+        self.review_open_btn.clicked.connect(self._review_choose_video)
+        self.review_filename = QLabel("Žádné video")
+        controls.addWidget(self.review_open_btn)
+        controls.addWidget(self.review_filename, 1)
+        lay.addLayout(controls)
+
+        self.review_player = QMediaPlayer(self)
+        self.review_audio = QAudioOutput(self)
+        self.review_audio.setVolume(0.75)
+        self.review_player.setAudioOutput(self.review_audio)
+        self.review_video_widget = QVideoWidget(self.review_tab)
+        self.review_video_widget.setMinimumHeight(190)
+        self.review_player.setVideoOutput(self.review_video_widget)
+        lay.addWidget(self.review_video_widget, 4)
+
+        transport = QHBoxLayout()
+        self.review_play_btn = QPushButton("▶ Přehrát")
+        self.review_play_btn.clicked.connect(self._review_toggle_play)
+        self.review_seek = QSlider(Qt.Orientation.Horizontal)
+        self.review_seek.setRange(0, 0)
+        self.review_seek.sliderMoved.connect(self.review_player.setPosition)
+        self.review_clock = QLabel("00:00 / 00:00")
+        self.review_tracks = QComboBox()
+        self.review_tracks.setMinimumWidth(140)
+        self.review_tracks.currentIndexChanged.connect(self._review_change_track)
+        self.review_at_position_btn = QPushButton("Najít repliku v čase")
+        self.review_at_position_btn.clicked.connect(self._review_select_current)
+        transport.addWidget(self.review_play_btn)
+        transport.addWidget(self.review_seek, 1)
+        transport.addWidget(self.review_clock)
+        transport.addWidget(QLabel("Zvuk:"))
+        transport.addWidget(self.review_tracks)
+        transport.addWidget(self.review_at_position_btn)
+        lay.addLayout(transport)
+
+        issue_line = QHBoxLayout()
+        issue_line.addWidget(QLabel("Replika:"))
+        self.review_segment = QComboBox()
+        self.review_segment.setMinimumWidth(250)
+        self.review_segment.currentIndexChanged.connect(self._review_segment_changed)
+        issue_line.addWidget(self.review_segment, 1)
+        issue_line.addWidget(QLabel("Problém:"))
+        self.review_type = QComboBox()
+        for code, label in ISSUE_TYPES.items():
+            self.review_type.addItem(label, code)
+        issue_line.addWidget(self.review_type)
+        lay.addLayout(issue_line)
+
+        lay.addWidget(QLabel("Poznámka k opravě (např. špatně vyslovené slovo):"))
+        self.review_note = QPlainTextEdit()
+        self.review_note.setPlaceholderText("Co je v této replice špatně a co má být opraveno?")
+        self.review_note.setMaximumHeight(80)
+        lay.addWidget(self.review_note)
+        actions = QHBoxLayout()
+        self.review_save_btn = QPushButton("Uložit označení chyby")
+        self.review_save_btn.clicked.connect(self._review_save_issue)
+        self.review_remove_btn = QPushButton("Odebrat označení")
+        self.review_remove_btn.clicked.connect(self._review_remove_issue)
+        self.review_edit_btn = QPushButton("Upravit český text repliky…")
+        self.review_edit_btn.clicked.connect(self._review_edit_script)
+        actions.addWidget(self.review_save_btn)
+        actions.addWidget(self.review_remove_btn)
+        actions.addWidget(self.review_edit_btn)
+        actions.addStretch(1)
+        lay.addLayout(actions)
+
+        self.review_issues = QTableWidget(0, 4)
+        self.review_issues.setHorizontalHeaderLabels(["Replika", "Typ", "Čas", "Poznámka"])
+        self.review_issues.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        for column, width in enumerate((75, 160, 90, 490)):
+            self.review_issues.setColumnWidth(column, width)
+        self.review_issues.setMinimumHeight(115)
+        self.review_issues.cellClicked.connect(self._review_jump_to_issue)
+        lay.addWidget(self.review_issues, 2)
+        self.review_status = QLabel("Otevřete vytvořené MP4. Poznámky se ukládají vedle videa do *_review.json.")
+        lay.addWidget(self.review_status)
+        self.tabs.addTab(self.review_tab, "Kontrola videa")
+        self.review_player.positionChanged.connect(self._review_position_changed)
+        self.review_player.durationChanged.connect(self._review_duration_changed)
+        self.review_player.playbackStateChanged.connect(self._review_playback_changed)
+        self.review_player.tracksChanged.connect(self._review_update_tracks)
+        self.review_player.errorOccurred.connect(
+            lambda _error, message: self.review_status.setText("Přehrávání: " + message)
+        )
+        self._review_sync_segments()
+        self._review_set_enabled()
+
+    def _review_set_enabled(self):
+        has_video = bool(self._review_video_path)
+        has_segment = self.review_segment.currentData() is not None
+        self.review_play_btn.setEnabled(has_video)
+        self.review_seek.setEnabled(has_video)
+        self.review_tracks.setEnabled(has_video)
+        self.review_save_btn.setEnabled(has_video and has_segment)
+        self.review_remove_btn.setEnabled(has_video and has_segment)
+        self.review_edit_btn.setEnabled(has_segment)
+        self.review_at_position_btn.setEnabled(has_video and bool(self.segments))
+
+    @staticmethod
+    def _review_time(milliseconds):
+        total_seconds = max(0, int(milliseconds)) // 1000
+        return f"{total_seconds // 60:02d}:{total_seconds % 60:02d}"
+
+    def _review_sync_segments(self):
+        if not hasattr(self, "review_segment"):
+            return
+        selected = self.review_segment.currentData()
+        self.review_segment.blockSignals(True)
+        self.review_segment.clear()
+        for seg in self.segments:
+            text = (f"{seg['id']}  {self._review_time(float(seg['start']) * 1000)}"
+                    f"–{self._review_time(float(seg['end']) * 1000)}  "
+                    f"{seg.get('czech_text', '')[:58]}")
+            self.review_segment.addItem(text, seg["id"])
+        idx = self.review_segment.findData(selected)
+        self.review_segment.setCurrentIndex(idx if idx >= 0 else (0 if self.segments else -1))
+        self.review_segment.blockSignals(False)
+        self._review_segment_changed(self.review_segment.currentIndex())
+
+    def _review_choose_video(self):
+        folder = self.output.text() or str(Path.home())
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Vyberte dokončené MP4", folder, "Video (*.mp4 *.mkv *.mov *.webm)"
+        )
+        if filename:
+            self._review_open_video(filename)
+
+    def _review_open_video(self, filename):
+        video = Path(filename)
+        if not video.is_file():
+            QMessageBox.warning(self, APP_NAME, f"Video nebylo nalezeno: {filename}")
+            return False
+        try:
+            issues = load_review(video)
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            QMessageBox.warning(self, APP_NAME, f"Nelze načíst poznámky k videu: {exc}")
+            return False
+        self.review_player.stop()
+        self._review_video_path = str(video.resolve())
+        self._review_notes = issues
+        self.review_filename.setText(video.name)
+        self.review_filename.setToolTip(str(video))
+        self.review_player.setSource(QUrl.fromLocalFile(str(video.resolve())))
+        self._review_refresh_issues()
+        self._review_segment_changed(self.review_segment.currentIndex())
+        self._review_set_enabled()
+        self.review_status.setText(f"Video otevřeno. Označených replik: {len(issues)}.")
+        return True
+
+    def _review_toggle_play(self):
+        if not self._review_video_path:
+            return
+        if self.review_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.review_player.pause()
+        else:
+            self.review_player.play()
+
+    def _review_playback_changed(self, state):
+        self.review_play_btn.setText(
+            "⏸ Pozastavit" if state == QMediaPlayer.PlaybackState.PlayingState else "▶ Přehrát"
+        )
+
+    def _review_position_changed(self, position):
+        if not self.review_seek.isSliderDown():
+            self.review_seek.setValue(position)
+        self.review_clock.setText(
+            f"{self._review_time(position)} / {self._review_time(self.review_player.duration())}"
+        )
+
+    def _review_duration_changed(self, duration):
+        self.review_seek.setRange(0, max(0, duration))
+        self._review_position_changed(self.review_player.position())
+
+    def _review_update_tracks(self):
+        current = self.review_player.activeAudioTrack()
+        self.review_tracks.blockSignals(True)
+        self.review_tracks.clear()
+        names = ("Original", "Český dabing", "Český mix")
+        for idx, _track in enumerate(self.review_player.audioTracks()):
+            name = names[idx] if idx < len(names) else f"Stopa {idx + 1}"
+            self.review_tracks.addItem(f"{idx + 1}. {name}", idx)
+        index = self.review_tracks.findData(current)
+        self.review_tracks.setCurrentIndex(index if index >= 0 else 0)
+        self.review_tracks.blockSignals(False)
+
+    def _review_change_track(self, index):
+        track = self.review_tracks.itemData(index) if index >= 0 else None
+        if track is not None:
+            self.review_player.setActiveAudioTrack(int(track))
+
+    def _review_segment_changed(self, index):
+        sid = self.review_segment.itemData(index) if index >= 0 else None
+        note = self._review_notes.get(str(sid), {}) if sid is not None else {}
+        kind = self.review_type.findData(note.get("type", "pronunciation"))
+        self.review_type.setCurrentIndex(max(0, kind))
+        self.review_note.setPlainText(note.get("note", ""))
+        self._review_set_enabled()
+
+    def _review_select_current(self):
+        position = self.review_player.position() / 1000.0
+        for idx, seg in enumerate(self.segments):
+            if float(seg["start"]) <= position <= float(seg["end"]):
+                self.review_segment.setCurrentIndex(idx)
+                return
+
+    def _review_jump_to_issue(self, row, _column):
+        sid_item = self.review_issues.item(row, 0)
+        if sid_item is None:
+            return
+        index = self.review_segment.findData(sid_item.text())
+        if index >= 0:
+            self.review_segment.setCurrentIndex(index)
+            self._review_seek_to_selected()
+
+    def _review_seek_to_selected(self):
+        idx = self.review_segment.currentIndex()
+        if 0 <= idx < len(self.segments):
+            self.review_player.setPosition(max(0, int(float(self.segments[idx]["start"]) * 1000)))
+
+    def _review_save_issue(self):
+        sid = self.review_segment.currentData()
+        if not self._review_video_path or sid is None:
+            return
+        notes = dict(self._review_notes)
+        notes[str(sid)] = {
+            "type": self.review_type.currentData(),
+            "note": self.review_note.toPlainText().strip(),
+            "position_ms": self.review_player.position(),
+        }
+        try:
+            path = save_review(self._review_video_path, notes)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, APP_NAME, f"Poznámku nelze uložit: {exc}")
+            return
+        self._review_notes = load_review(self._review_video_path)
+        self._review_refresh_issues()
+        self.review_status.setText(f"Chyba repliky {sid} uložena do {path.name}.")
+
+    def _review_remove_issue(self):
+        sid = self.review_segment.currentData()
+        if not self._review_video_path or sid is None or str(sid) not in self._review_notes:
+            return
+        notes = dict(self._review_notes)
+        del notes[str(sid)]
+        try:
+            save_review(self._review_video_path, notes)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, APP_NAME, f"Poznámku nelze odstranit: {exc}")
+            return
+        self._review_notes = notes
+        self._review_refresh_issues()
+        self._review_segment_changed(self.review_segment.currentIndex())
+
+    def _review_refresh_issues(self):
+        self.review_issues.setRowCount(len(self._review_notes))
+        for row, (sid, issue) in enumerate(sorted(self._review_notes.items())):
+            values = (
+                sid, ISSUE_TYPES.get(issue["type"], issue["type"]),
+                self._review_time(issue["position_ms"]), issue["note"],
+            )
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.review_issues.setItem(row, col, item)
+
+    def _review_edit_script(self):
+        idx = self.review_segment.currentIndex()
+        if idx < 0 or idx >= len(self.segments):
+            return
+        self.tabs.setCurrentIndex(1)
+        self.table.setCurrentCell(idx, 4)
+        self.scenario_czech.setFocus()
+
     def _build_guide(self):
         self.guide_tab = QWidget()
         lay = QVBoxLayout(self.guide_tab)
