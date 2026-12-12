@@ -1,18 +1,9 @@
 name: Windows installer
 on:
   push:
-    branches: [feature/workflow-redesign, 'fix/**', 'dev-release/**']
-    paths:
-      - '.github/workflows/**'
-      - '.github/dev-release-request.txt'
-      - 'dubber/**'
-      - 'tests/**'
-      - 'installer/**'
-      - 'tools/**'
-      - 'requirements*.txt'
-      - 'app.py'
-      - 'LICENSE'
-      - 'THIRD_PARTY_NOTICES.md'
+    # One explicit marker commit publishes one verified development release.
+    branches: ['dev-release/**']
+    paths: ['.github/dev-release-request.txt']
   workflow_dispatch:
     inputs:
       publish_prerelease:
