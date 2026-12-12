@@ -81,7 +81,7 @@ def test_cloud_rc2_exports_individual_seed_and_imports_exact_result(tmp_path):
     )]
     job = tmp_path / "seeded.dubjob"
     assert export_job(job, segments, session, cache, available) == {
-        "exported": 1, "skipped": 0,
+        "exported": 1, "skipped": 0, "cloud_protocol": "RC2",
     }
     with zipfile.ZipFile(job) as z:
         manifest = json.loads(z.read("manifest.json"))
