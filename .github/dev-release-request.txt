@@ -1,0 +1,1 @@
+Dubber Descript VTT speaker import preview, project persistence and bulk voice profile assignment. Based on PR #15.
