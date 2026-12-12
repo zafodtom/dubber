@@ -1396,6 +1396,11 @@ class MainWindow(QMainWindow):
             p = self._guide_params()
             if not self._guide_ready or self._guide_input_snapshot != input_identity(p):
                 raise ValueError("Projekt nemá obnovitelný scénář. Otevřete původní projekt s Input a Output.")
+            source_stem = Path(p["video"]).stem
+            rendered_name = Path(self._review_video_path).name
+            if not (rendered_name == f"{source_stem}_CZE_DUB.mp4"
+                    or rendered_name.startswith(source_stem + "_")):
+                raise ValueError("Otevřené video nepatří aktuálnímu projektu. Otevřete správnou projektovou složku.")
             seed_types = {"pronunciation", "voice", "artifact"}
             affected = []
             manual = []
