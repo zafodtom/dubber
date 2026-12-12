@@ -1,0 +1,1 @@
+Dubber Descript VTT and SRT speaker import, speaker-editing UI, bulk voice profile assignment, historical cache/digest compatibility, regression suite.
