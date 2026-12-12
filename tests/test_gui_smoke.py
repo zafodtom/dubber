@@ -273,3 +273,70 @@ def test_updater_reports_download_error_even_if_automatic_check_silent(tmp_path,
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+def test_guided_script_requires_review_before_cloud_export(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    import dubber.gui as gui
+    from dubber.guided_project import scenario_digest, load_checkpoint
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"video")
+    p = {
+        "video": str(video),
+        "output_dir": str(tmp_path / "Output"),
+        "xtts_profile": "TestVoice",
+        "tts_provider": "moss",
+    }
+    window.video.setText(str(video))
+    window.output.setText(p["output_dir"])
+    window._fill_table([{
+        "id": "040", "start": 1.0, "end": 4.0,
+        "source_text": "The original sentence.",
+        "czech_text": "První český text.",
+        "locked_text": True,
+    }])
+    window._guide_ready = True
+    window._guide_input_snapshot = gui.input_identity(p)
+    monkeypatch.setattr(window, "_guide_params", lambda: p)
+    monkeypatch.setattr(window, "_cloud_context", lambda: ())
+    summaries = []
+    monkeypatch.setattr(gui, "export_job", lambda *args: summaries.append(
+        window._table_to_segments()[0]["czech_text"]) or {"exported": 1, "skipped": 0})
+    monkeypatch.setattr(window, "_on_job_ready", lambda summary: None)
+    window._guide_reading_ready = True
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
+
+    try:
+        window._guide_export()
+        assert False, "Unreviewed script must not be sent to Kaggle"
+    except ValueError as exc:
+        assert "potvrzen" in str(exc)
+
+    window._guide_open_review()
+    assert window.tabs.currentIndex() == 1
+    assert "The original sentence" in window.scenario_source.toPlainText()
+    window.table.item(0, 4).setText("Opravený český text.")
+    assert window.segments[0]["locked_text"] is False
+    window._guide_approve_and_export()
+    assert not warnings
+    assert summaries == ["Opravený český text."]
+    assert load_checkpoint(p)["reviewed_digest"] == scenario_digest(window._table_to_segments())
+
+    window.table.item(0, 4).setText("Ještě jiný text.")
+    assert window._guide_review_digest == ""
+    try:
+        window._guide_export()
+        assert False, "Editing approved line must block stale export"
+    except ValueError as exc:
+        assert "potvrzen" in str(exc)
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
