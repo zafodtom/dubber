@@ -1482,7 +1482,7 @@ class MainWindow(QMainWindow):
         self.guide_import_btn = QPushButton("5. Načíst výsledek z Kaggle a dokončit")
         self.guide_import_btn.clicked.connect(self._guide_import)
         lay.addWidget(self.guide_import_btn)
-        self.guide_finish_btn = QPushButton("6. Dokončit pouze z cache")
+        self.guide_finish_btn = QPushButton("Sestavit z již dostupných hlasů (cache)")
         self.guide_finish_btn.clicked.connect(self._guide_finish)
         lay.addWidget(self.guide_finish_btn)
         self.guide_reading_status = QLabel("Čtenářské titulky: nepřipraveny")
@@ -1510,8 +1510,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "guide_tab") or not hasattr(self, "review_tab"):
             return
         for widget in (self.guide_prepare_btn, self.guide_review_btn,
-                       self.guide_approve_btn, self.guide_import_btn,
-                       self.guide_finish_btn):
+                       self.guide_approve_btn, self.guide_import_btn):
             widget.hide()  # actions are routed through the single Continue button
         # Hide background utilities unless the user explicitly opens them.
         for widget in (self.input_tab, self.queue_tab):
@@ -1567,6 +1566,7 @@ class MainWindow(QMainWindow):
             cloud_step = stage == "import"
             for item in (self.guide_kaggle_btn, self.guide_folder_btn, self.guide_wait):
                 item.setVisible(cloud_step)
+            self.guide_finish_btn.setVisible(cloud_step and self._guide_reading_ready)
         if hasattr(self, "guide_project_btn"):
             self.guide_project_btn.setText("Změnit projekt…" if stage != "project" else "Otevřít projekt…")
 
@@ -1944,6 +1944,8 @@ class MainWindow(QMainWindow):
         self._guide_review_digest = ""
         self._guide_exported_digest = ""
         self._guide_rendered_digest = ""
+        self._guide_cloud_ready = False
+        self._guide_reading_ready = False
         self._guide_ready = False
         self._guide_input_snapshot = None
         state = None
