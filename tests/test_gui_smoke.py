@@ -599,7 +599,7 @@ def test_wizard_is_default_and_technical_controls_are_contextual(tmp_path, monke
     assert window.wizard_next_btn.text().startswith("Otevřít projekt")
     window._wizard_open_advanced()
     assert window.tabs.isTabVisible(0)
-    assert window.scenario_advanced_actions.isHidden()
+    assert not window.scenario_advanced_actions.isHidden()
     window.tabs.setCurrentWidget(window.script_tab)
     assert not window.scenario_advanced_actions.isHidden()
     window._wizard_open_advanced()
