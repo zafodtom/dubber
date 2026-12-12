@@ -591,7 +591,7 @@ def test_wizard_is_default_and_technical_controls_are_contextual(tmp_path, monke
     assert not window.tabs.isTabVisible(3)  # detailed log
     assert window.tabs.isTabVisible(1)
     assert window.tabs.isTabVisible(window.tabs.indexOf(window.review_tab))
-    assert not window.scenario_advanced_actions.isVisible()
+    assert window.scenario_advanced_actions.isHidden()
     # The manual rendering controls live in the advanced inputs page,
     # not in a permanent footer shared by every wizard page.
     assert window.prepare_btn.parentWidget() is not window.centralWidget()
@@ -599,9 +599,9 @@ def test_wizard_is_default_and_technical_controls_are_contextual(tmp_path, monke
     assert window.wizard_next_btn.text().startswith("Otevřít projekt")
     window._wizard_open_advanced()
     assert window.tabs.isTabVisible(0)
-    assert window.scenario_advanced_actions.isVisible() is False
+    assert window.scenario_advanced_actions.isHidden()
     window.tabs.setCurrentWidget(window.script_tab)
-    assert window.scenario_advanced_actions.isVisible()
+    assert not window.scenario_advanced_actions.isHidden()
     window._wizard_open_advanced()
     assert not window.tabs.isTabVisible(0)
     assert window.tabs.currentWidget() is window.guide_tab
@@ -627,7 +627,7 @@ def test_wizard_continue_routes_to_scenario_review_without_old_footer(tmp_path, 
     assert window._wizard_stage() == "review"
     window._wizard_continue()
     assert window.tabs.currentWidget() is window.script_tab
-    assert window.scenario_continue.isVisible()
+    assert not window.scenario_continue.isHidden()
     assert not window.scenario_advanced_actions.isVisible()
     window.close()
     window.deleteLater()
