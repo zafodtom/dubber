@@ -1104,14 +1104,26 @@ class MainWindow(QMainWindow):
                      if 0 <= row < len(self.segments) else "")
             self.scenario_source.setPlainText(value)
 
+    def _guide_draft_changed(self):
+        self._guide_review_digest = ""
+        self._guide_review_status_update()
+        if not self._guide_ready or not self._guide_input_snapshot:
+            return
+        try:
+            p = self._params()
+            if input_identity(p) == self._guide_input_snapshot:
+                save_checkpoint(p, self._table_to_segments(), reviewed=False)
+                self._log("Kontrola scénáře: upravené texty automaticky uloženy do projektu.")
+        except (OSError, ValueError, KeyError) as exc:
+            self._log(f"Kontrola scénáře: automatické uložení se nezdařilo: {exc}")
+
     def _on_scenario_item_changed(self, item):
         if getattr(self, "_filling_scenario_table", False) or item.column() not in (4, 5):
             return
         if 0 <= item.row() < len(self.segments):
             if item.column() == 4:
                 self.segments[item.row()]["locked_text"] = False
-            self._guide_review_digest = ""
-            self._guide_review_status_update()
+            self._guide_draft_changed()
 
     def _guide_open_review(self):
         if not self._guide_ready or not self.segments:
@@ -1836,6 +1848,7 @@ class MainWindow(QMainWindow):
             idx = combo.findData(selected)
             combo.setCurrentIndex(idx if idx >= 0 else 0)
             self.table.setCellWidget(row, 6, combo)
+            combo.currentIndexChanged.connect(lambda _: self._guide_draft_changed())
 
             status_item = QTableWidgetItem(self._status_for_segment(s))
             status_item.setFlags(status_item.flags() & ~status_item.flags().ItemIsEditable)
