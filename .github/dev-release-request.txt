@@ -1,0 +1,1 @@
+Dubber UX preview: multiline Czech dubbing text editor with table synchronization, manual resizable columns, automatic project autosave and Kaggle review gate. Source PR #8 based on PR #7.
