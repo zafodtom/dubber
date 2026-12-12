@@ -32,7 +32,7 @@ from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
 from .review import ISSUE_TYPES, load_review, save_review, review_path
 from .project_layout import discover_project, find_rendered_video, find_rendered_project
-from .guided_project import save_checkpoint, load_checkpoint, prepare_reading, publish_outputs, input_identity, scenario_digest, READING, ORIGINAL
+from .guided_project import save_checkpoint, load_checkpoint, mark_checkpoint_digest, prepare_reading, publish_outputs, input_identity, scenario_digest, READING, ORIGINAL
 from .voice_clip import VoiceClipDialog, extract_voice_clip
 from .updater import check_update, download_update
 from .pipeline import DubberPipeline
@@ -363,6 +363,8 @@ class MainWindow(QMainWindow):
         self._guide_reading_ready = False
         self._guide_cloud_ready = False
         self._guide_review_digest = ""
+        self._guide_exported_digest = ""
+        self._guide_rendered_digest = ""
         self._review_video_path = ""
         self._review_notes = {}
         self._review_note_id = None
@@ -957,6 +959,19 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.status)
         self._build_guide()
         self._build_review()
+        # One primary navigation: Wizard, Scenario, Video, Progress.
+        # Technical inputs and batch queue remain accessible in Advanced.
+        self.input_tab = input_tab
+        self.tabs.clear()
+        for widget, title in (
+            (self.guide_tab, "Průvodce"),
+            (self.script_tab, "Český scénář"),
+            (self.review_tab, "Kontrola videa"),
+            (self.log_tab, "Průběh"),
+            (self.input_tab, "Pokročilé nastavení"),
+            (self.queue_tab, "Fronta"),
+        ):
+            self.tabs.addTab(widget, title)
         self.tabs.currentChanged.connect(lambda _: self._guide_visibility())
         self._guide_visibility()
         # The wizard is the entry point; advanced tabs are opt-in.
@@ -1016,7 +1031,12 @@ class MainWindow(QMainWindow):
             self.review_type.addItem(label, code)
         issue_line.addWidget(self.review_type)
         lay.addLayout(issue_line)
-
+        lay.addWidget(QLabel("Český text této repliky – uprav přímo během přehrávání:"))
+        self.review_czech = QPlainTextEdit()
+        self.review_czech.setMaximumHeight(84)
+        self.review_czech.setPlaceholderText("Vyberte repliku ve videu nebo ze seznamu.")
+        self.review_czech.textChanged.connect(self._review_czech_edited)
+        lay.addWidget(self.review_czech)
         lay.addWidget(QLabel("Poznámka k opravě (např. špatně vyslovené slovo):"))
         self.review_note = QPlainTextEdit()
         self.review_note.setPlaceholderText("Co je v této replice špatně a co má být opraveno?")
@@ -1029,12 +1049,15 @@ class MainWindow(QMainWindow):
         self.review_save_btn.clicked.connect(self._review_save_issue)
         self.review_remove_btn = QPushButton("Odebrat označení")
         self.review_remove_btn.clicked.connect(self._review_remove_issue)
-        self.review_edit_btn = QPushButton("Upravit český text repliky…")
+        self.review_edit_btn = QPushButton("Otevřít celý scénář…")
         self.review_edit_btn.clicked.connect(self._review_edit_script)
+        self.review_prepare_fixes_btn = QPushButton("Připravit opravy označených replik →")
+        self.review_prepare_fixes_btn.clicked.connect(self._review_prepare_fixes)
         actions.addWidget(self.review_save_btn)
         actions.addWidget(self.review_remove_btn)
         actions.addWidget(self.review_edit_btn)
         actions.addStretch(1)
+        actions.addWidget(self.review_prepare_fixes_btn)
         lay.addLayout(actions)
 
         self.review_issues = QTableWidget(0, 4)
@@ -1045,7 +1068,7 @@ class MainWindow(QMainWindow):
         self.review_issues.setMinimumHeight(115)
         self.review_issues.cellClicked.connect(self._review_jump_to_issue)
         lay.addWidget(self.review_issues, 2)
-        self.review_status = QLabel("Otevřete vytvořené MP4. Poznámky se ukládají vedle videa do *_review.json.")
+        self.review_status = QLabel("Otevřete hotové MP4. Poznámky se ukládají do projektové složky Output.")
         lay.addWidget(self.review_status)
         review_saved = QHBoxLayout()
         self.review_saved_path = QLabel("Soubor poznámek: žádný")
@@ -1076,6 +1099,8 @@ class MainWindow(QMainWindow):
         self.review_save_btn.setEnabled(has_video and has_segment)
         self.review_remove_btn.setEnabled(has_video and has_segment)
         self.review_edit_btn.setEnabled(has_segment)
+        self.review_czech.setEnabled(has_segment)
+        self.review_prepare_fixes_btn.setEnabled(has_video and bool(self._review_notes or self.segments))
         self.review_at_position_btn.setEnabled(has_video and bool(self.segments))
         self.review_show_folder.setEnabled(has_video)
 
@@ -1114,7 +1139,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, f"Video nebylo nalezeno: {filename}")
             return False
         try:
-            issues = load_review(video)
+            issues = load_review(video, self._review_output_dir(video))
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             QMessageBox.warning(self, APP_NAME, f"Nelze načíst poznámky k videu: {exc}")
             return False
@@ -1125,8 +1150,9 @@ class MainWindow(QMainWindow):
         self._review_notes = issues
         self._review_note_id = None
         self._review_note_dirty = False
-        self.review_saved_path.setText(f"Soubor poznámek: {review_path(video)}")
-        self.review_saved_path.setToolTip(str(review_path(video)))
+        saved = review_path(video, self._review_output_dir(video))
+        self.review_saved_path.setText(f"Soubor poznámek: {saved}")
+        self.review_saved_path.setToolTip(str(saved))
         self.review_filename.setText(video.name)
         self.review_filename.setToolTip(str(video))
         self.review_player.setSource(QUrl.fromLocalFile(str(video.resolve())))
@@ -1135,7 +1161,7 @@ class MainWindow(QMainWindow):
         self._review_set_enabled()
         self.review_status.setText(
             f"Video otevřeno. Označených replik: {len(issues)}. "
-            f"Poznámky se automaticky ukládají do {review_path(video).name}."
+            f"Poznámky se automaticky ukládají do {saved}."
         )
         return True
 
@@ -1209,8 +1235,34 @@ class MainWindow(QMainWindow):
         self.review_note.setPlainText(note.get("note", ""))
         self.review_note.blockSignals(False)
         self.review_type.blockSignals(False)
+        self.review_czech.blockSignals(True)
+        text = self.table.item(index, 4) if 0 <= index < len(self.segments) else None
+        self.review_czech.setPlainText(text.text() if text else "")
+        self.review_czech.blockSignals(False)
         self._review_note_dirty = False
         self._review_set_enabled()
+
+    def _review_output_dir(self, video=None):
+        video = Path(video or self._review_video_path)
+        output = Path(self.output.text()) if self.output.text() else None
+        if output is not None and output.name.casefold() == "output":
+            if video.parent.resolve() in (output.resolve(), output.parent.resolve()):
+                return output
+        return None
+
+    def _review_czech_edited(self):
+        row = self.review_segment.currentIndex()
+        if row < 0 or row >= len(self.segments):
+            return
+        item = self.table.item(row, 4)
+        if item is not None:
+            value = self.review_czech.toPlainText()
+            if value != item.text():
+                item.setText(value)  # triggers the existing checkpoint/autosave
+                self.review_segment.setItemText(
+                    row, f"{self.segments[row]['id']}  {value[:65]}"
+                )
+                self.review_status.setText("Český text změněn – při opravě se znovu vytvoří jen potřebné hlasy.")
 
     def _review_note_edited(self, *_):
         if not self._review_video_path or self._review_note_id is None:
@@ -1233,11 +1285,11 @@ class MainWindow(QMainWindow):
             "position_ms": self.review_player.position(),
         }
         try:
-            path = save_review(self._review_video_path, notes)
+            path = save_review(self._review_video_path, notes, self._review_output_dir())
         except (OSError, ValueError) as exc:
             self.review_status.setText(f"POZOR – poznámka není uložená: {exc}")
             return False
-        self._review_notes = load_review(self._review_video_path)
+        self._review_notes = load_review(self._review_video_path, self._review_output_dir())
         self._review_note_dirty = False
         self._review_refresh_issues()
         self.review_status.setText(
@@ -1247,7 +1299,7 @@ class MainWindow(QMainWindow):
 
     def _review_show_saved_folder(self):
         if self._review_video_path:
-            path = review_path(self._review_video_path)
+            path = review_path(self._review_video_path, self._review_output_dir())
             if path.parent.is_dir():
                 os.startfile(str(path.parent))
 
@@ -1307,7 +1359,7 @@ class MainWindow(QMainWindow):
         notes = dict(self._review_notes)
         del notes[str(sid)]
         try:
-            save_review(self._review_video_path, notes)
+            save_review(self._review_video_path, notes, self._review_output_dir())
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, APP_NAME, f"Poznámku nelze odstranit: {exc}")
             return
@@ -1316,7 +1368,7 @@ class MainWindow(QMainWindow):
         self._review_note_timer.stop()
         self._review_refresh_issues()
         self._review_segment_changed(self.review_segment.currentIndex())
-        self.review_status.setText(f"Označení odebráno. Uloženo do {review_path(self._review_video_path)}")
+        self.review_status.setText(f"Označení odebráno. Uloženo do {review_path(self._review_video_path, self._review_output_dir())}")
 
     def _review_refresh_issues(self):
         self.review_issues.setRowCount(len(self._review_notes))
@@ -1330,11 +1382,56 @@ class MainWindow(QMainWindow):
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self.review_issues.setItem(row, col, item)
 
+    def _review_prepare_fixes(self):
+        """Reuse every unchanged take; new seed only for marked speech defects."""
+        if not self._review_flush_note():
+            QMessageBox.warning(self, APP_NAME, "Nejdřív se musí uložit poznámky.")
+            return
+        if not self.segments or not self._review_video_path:
+            return
+        try:
+            p = self._guide_params()
+            if not self._guide_ready or self._guide_input_snapshot != input_identity(p):
+                raise ValueError("Projekt nemá obnovitelný scénář. Otevřete původní projekt s Input a Output.")
+            seed_types = {"pronunciation", "voice", "artifact"}
+            affected = []
+            manual = []
+            for seg in self.segments:
+                issue = self._review_notes.get(str(seg["id"]))
+                if not issue:
+                    continue
+                if issue["type"] in seed_types:
+                    seg["seed_variant"] = int(seg.get("seed_variant", 0)) + 1
+                    affected.append(str(seg["id"]))
+                elif issue["type"] in {"timing", "volume", "other"}:
+                    manual.append(str(seg["id"]))
+            rows = self._table_to_segments()
+            changed = scenario_digest(rows) != self._guide_rendered_digest
+            if not changed and not affected:
+                QMessageBox.information(self, APP_NAME,
+                    "Zatím nejsou žádné změněné české texty ani označené hlasové chyby. "
+                    "Poznámky k časování a hlasitosti zůstávají uložené k ruční kontrole.")
+                return
+            save_checkpoint(p, rows, reviewed=False)
+            self._guide_review_digest = ""
+            self._guide_cloud_ready = False
+            self._guide_review_status_update()
+            self.guide_status.setText(
+                f"Opravy připraveny. Nový seed: {', '.join(affected) or 'žádný'}. "
+                f"Další krok: potvrdit texty a exportovat pouze hlasy mimo cache."
+            )
+            if manual:
+                self._log(f"Opravy vyžadující ruční kontrolu časování/hlasitosti: {', '.join(manual)}")
+            self.tabs.setCurrentWidget(self.guide_tab)
+            self._wizard_refresh()
+        except (OSError, ValueError, KeyError) as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+
     def _review_edit_script(self):
         idx = self.review_segment.currentIndex()
         if idx < 0 or idx >= len(self.segments):
             return
-        self.tabs.setCurrentIndex(1)
+        self.tabs.setCurrentWidget(self.script_tab)
         self.table.setCurrentCell(idx, 4)
         self.scenario_czech.setFocus()
 
@@ -1417,8 +1514,8 @@ class MainWindow(QMainWindow):
                        self.guide_finish_btn):
             widget.hide()  # actions are routed through the single Continue button
         # Hide background utilities unless the user explicitly opens them.
-        for index in (0, 2, 3):
-            self.tabs.setTabVisible(index, self._advanced_mode)
+        for widget in (self.input_tab, self.queue_tab):
+            self.tabs.setTabVisible(self.tabs.indexOf(widget), self._advanced_mode)
         if hasattr(self, "scenario_advanced_actions"):
             self.scenario_advanced_actions.setVisible(self._advanced_mode)
         self._wizard_refresh()
@@ -1427,7 +1524,7 @@ class MainWindow(QMainWindow):
         self._advanced_mode = not self._advanced_mode
         self._guide_visibility()
         if self._advanced_mode:
-            self.tabs.setCurrentIndex(0)
+            self.tabs.setCurrentWidget(self.input_tab)
         else:
             self.tabs.setCurrentWidget(self.guide_tab)
 
@@ -1436,12 +1533,17 @@ class MainWindow(QMainWindow):
             return "project"
         if not self.segments:
             return "prepare"
-        confirmed = bool(self._guide_review_digest and
-                         scenario_digest(self._table_to_segments()) == self._guide_review_digest)
-        if not confirmed:
+        digest = scenario_digest(self._table_to_segments())
+        if digest != self._guide_review_digest:
             return "review"
-        if self._review_video_path and Path(self._review_video_path).is_file():
+        video_ready = bool(self._review_video_path and Path(self._review_video_path).is_file())
+        if video_ready and digest == self._guide_rendered_digest:
             return "video"
+        # A previous completed video must never conceal newly edited lines.
+        if digest != self._guide_exported_digest:
+            return "export"
+        if self._guide_cloud_ready:
+            return "finish"
         if self.output.text() and (Path(self.output.text()) / "dub_job.dubjob").is_file():
             return "import"
         return "export"
@@ -1456,6 +1558,7 @@ class MainWindow(QMainWindow):
             "review": "Pokračovat – zkontrolovat český text →",
             "export": "Pokračovat – vytvořit Kaggle zakázku →",
             "import": "Pokračovat – načíst výsledek Kaggle →",
+            "finish": "Pokračovat – sestavit video z cache →",
             "video": "Pokračovat – zkontrolovat hotové video →",
         }
         self.wizard_next_btn.setText(labels[stage])
@@ -1479,6 +1582,8 @@ class MainWindow(QMainWindow):
             self._guide_approve_and_export()
         elif stage == "import":
             self._guide_import()
+        elif stage == "finish":
+            self._guide_finish()
         elif stage == "video":
             self.tabs.setCurrentWidget(self.review_tab)
 
@@ -1701,6 +1806,8 @@ class MainWindow(QMainWindow):
             raise ValueError("Scénář nebyl potvrzen. Zkontrolujte a potvrďte české texty.")
         save_checkpoint(p, rows, reviewed=True)
         summary = export_job(out / "dub_job.dubjob", *self._cloud_context())
+        mark_checkpoint_digest(p, "exported_digest", scenario_digest(rows))
+        self._guide_exported_digest = scenario_digest(rows)
         self._log(f"Kaggle: exportováno {summary['exported']}, v cache {summary['skipped']}.")
         self._wizard_refresh()
         self._on_job_ready(summary)
@@ -1835,6 +1942,8 @@ class MainWindow(QMainWindow):
     def _restore_project_contents(self, project):
         """Restore the saved Czech scenario AND the matching finished MP4."""
         self._guide_review_digest = ""
+        self._guide_exported_digest = ""
+        self._guide_rendered_digest = ""
         self._guide_ready = False
         self._guide_input_snapshot = None
         state = None
@@ -1871,6 +1980,8 @@ class MainWindow(QMainWindow):
                     self._guide_ready = True
                     self._guide_input_snapshot = state["inputs"]
                     self._guide_review_digest = state.get("reviewed_digest", "")
+                    self._guide_exported_digest = state.get("exported_digest", "")
+                    self._guide_rendered_digest = state.get("rendered_digest", "")
                     self._guide_reading_ready = all(
                         (project.output_dir / name).is_file() for name in (READING, ORIGINAL)
                     )
@@ -1884,6 +1995,10 @@ class MainWindow(QMainWindow):
             rendered = find_rendered_video(project.root, project.files["video"])
             if rendered is not None:
                 self._review_open_video(str(rendered))
+                # Older checkpoints predate the rendered fingerprint.
+                if state and "inputs" in state and not self._guide_rendered_digest:
+                    self._guide_rendered_digest = scenario_digest(self._table_to_segments())
+                    mark_checkpoint_digest(self._params(), "rendered_digest", self._guide_rendered_digest)
                 self._log(f"Projekt: hotové video načteno: {rendered}")
             else:
                 self._review_clear_video()
@@ -2615,7 +2730,7 @@ class MainWindow(QMainWindow):
             self.progress.setRange(0, 100)
             self.progress.setValue(0)
         self._set_busy(True)
-        self.tabs.setCurrentIndex(2)
+        self.tabs.setCurrentWidget(self.log_tab)
         self.thread = QThread(self)
         self.worker = Worker(mode, self._params())
         self.worker.moveToThread(self.thread)
@@ -2779,6 +2894,14 @@ class MainWindow(QMainWindow):
         self._log("Výstupy:\n" + text)
         if self._guided_action == "finish":
             self.guide_status.setText("Dabing dokončen. Tři finální soubory jsou v kořeni projektu.")
+            if files.get("video") and Path(files["video"]).is_file():
+                try:
+                    p = self._guide_params()
+                    digest = scenario_digest(self._table_to_segments())
+                    mark_checkpoint_digest(p, "rendered_digest", digest)
+                    self._guide_rendered_digest = digest
+                except (OSError, ValueError, KeyError) as exc:
+                    self._log(f"Nelze zaznamenat verzi dokončeného scénáře: {exc}")
 
         if self.queue_current_index is not None:
             idx = self.queue_current_index

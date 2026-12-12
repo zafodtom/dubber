@@ -1,6 +1,6 @@
 from pathlib import Path
 import pytest
-from dubber.guided_project import save_checkpoint, load_checkpoint, scenario_digest, reading_cues, publish_outputs, ORIGINAL, READING
+from dubber.guided_project import save_checkpoint, load_checkpoint, mark_checkpoint_digest, scenario_digest, reading_cues, publish_outputs, ORIGINAL, READING
 
 def test_checkpoint(tmp_path):
     video = tmp_path / "source.mp4"
@@ -62,3 +62,44 @@ def test_legacy_checkpoint_does_not_count_as_approved(tmp_path):
     rows = [dict(id="040", start=1.0, end=2.0, source_text="Hi", czech_text="Ahoj")]
     save_checkpoint(params, rows)
     assert not load_checkpoint(params).get("reviewed_digest")
+
+
+def test_repeated_publication_preserves_previous_final_video(tmp_path):
+    root = tmp_path / "Project"
+    out = root / "Output"
+    out.mkdir(parents=True)
+    source = out / "new_dubbing.mp4"
+    source.write_bytes(b"NEW")
+    (out / ORIGINAL).write_text("new en", encoding="utf-8")
+    (out / READING).write_text("new cs", encoding="utf-8")
+    previous = root / "demo_CZE_DUB.mp4"
+    previous.write_bytes(b"OLD")
+    (root / "demo.en.srt").write_bytes(b"old en")
+    (root / "demo.cs.srt").write_bytes(b"old cs")
+    params = {"video": str(root / "Input" / "demo.mp4"), "output_dir": str(out)}
+    result = publish_outputs(params, {"video": str(source)})
+    assert previous.read_bytes() == b"NEW"
+    assert result["video"] == str(previous)
+    history = list((out / "history").glob("*/demo_CZE_DUB.mp4"))
+    assert len(history) == 1
+    assert history[0].read_bytes() == b"OLD"
+    assert (history[0].parent / "demo.en.srt").read_bytes() == b"old en"
+
+
+def test_project_digest_marks_survive_reviewed_script_edit(tmp_path):
+    video = tmp_path / "demo.mp4"
+    video.write_bytes(b"source")
+    p = dict(video=str(video), output_dir=str(tmp_path / "Output"),
+             xtts_profile="TestVoice", tts_provider="moss")
+    old = [dict(id="000", start=0.0, end=2.0, source_text="Hello", czech_text="Ahoj")]
+    save_checkpoint(p, old, reviewed=True)
+    digest = scenario_digest(old)
+    mark_checkpoint_digest(p, "rendered_digest", digest)
+    mark_checkpoint_digest(p, "exported_digest", digest)
+    new = [dict(old[0], czech_text="Dobrý den")]
+    save_checkpoint(p, new, reviewed=False)
+    state = load_checkpoint(p)
+    assert state["rendered_digest"] == digest
+    assert state["exported_digest"] == digest
+    assert state["reviewed_digest"] == ""
+    assert state["segments"][0]["czech_text"] == "Dobrý den"

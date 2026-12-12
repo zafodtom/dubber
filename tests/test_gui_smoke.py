@@ -25,7 +25,8 @@ def test_main_window_and_script_table(tmp_path, monkeypatch) -> None:
             "speed": 1.0,
         }
     ])
-    assert isinstance(window.tabs.widget(0), QScrollArea)
+    assert window.tabs.widget(0) is window.guide_tab
+    assert isinstance(window.input_tab, QScrollArea)
     assert window.table.rowCount() == 1
     assert window.table.item(0, 4).text() == "Ahoj."
     assert window.tts_provider.currentData() == "xtts"
@@ -586,10 +587,12 @@ def test_wizard_is_default_and_technical_controls_are_contextual(tmp_path, monke
     app = QApplication.instance() or QApplication([])
     window = MainWindow()
     assert window.tabs.currentWidget() is window.guide_tab
-    assert not window.tabs.isTabVisible(0)  # manual settings
-    assert not window.tabs.isTabVisible(2)  # queue
-    assert not window.tabs.isTabVisible(3)  # detailed log
-    assert window.tabs.isTabVisible(1)
+    assert window.tabs.isTabVisible(0)  # Wizard is first
+    assert window.tabs.isTabVisible(1)  # Czech scenario
+    assert window.tabs.isTabVisible(2)  # Video review
+    assert window.tabs.isTabVisible(3)  # Progress always visible
+    assert not window.tabs.isTabVisible(4)  # advanced settings
+    assert not window.tabs.isTabVisible(5)  # queue
     assert window.tabs.isTabVisible(window.tabs.indexOf(window.review_tab))
     assert window.scenario_advanced_actions.isHidden()
     # The manual rendering controls live in the advanced inputs page,
@@ -598,12 +601,13 @@ def test_wizard_is_default_and_technical_controls_are_contextual(tmp_path, monke
     assert window._wizard_stage() == "project"
     assert window.wizard_next_btn.text().startswith("Otevřít projekt")
     window._wizard_open_advanced()
-    assert window.tabs.isTabVisible(0)
+    assert window.tabs.isTabVisible(4)
     assert not window.scenario_advanced_actions.isHidden()
     window.tabs.setCurrentWidget(window.script_tab)
     assert not window.scenario_advanced_actions.isHidden()
     window._wizard_open_advanced()
-    assert not window.tabs.isTabVisible(0)
+    assert not window.tabs.isTabVisible(4)
+    assert window.tabs.isTabVisible(3)
     assert window.tabs.currentWidget() is window.guide_tab
     window.close()
     window.deleteLater()
@@ -629,6 +633,64 @@ def test_wizard_continue_routes_to_scenario_review_without_old_footer(tmp_path, 
     assert window.tabs.currentWidget() is window.script_tab
     assert not window.scenario_continue.isHidden()
     assert not window.scenario_advanced_actions.isVisible()
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_review_inline_czech_edit_marks_only_scenario_dirty(tmp_path, monkeypatch):
+    from dubber.guided_project import scenario_digest
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._fill_table([{"id": "000", "start": 0.0, "end": 2.0,
+                         "source_text": "Original", "czech_text": "Původní."}])
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"mp4")
+    assert window._review_open_video(str(video))
+    digest = scenario_digest(window._table_to_segments())
+    window._guide_rendered_digest = digest
+    window._guide_review_digest = digest
+    window.review_segment.setCurrentIndex(0)
+    window.review_czech.setPlainText("Nová opravená věta.")
+    assert window.table.item(0, 4).text() == "Nová opravená věta."
+    assert window._guide_review_digest == ""
+    window.video.setText(str(video))
+    assert window._wizard_stage() == "review"
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_completed_video_allows_partial_repair_after_script_review(tmp_path, monkeypatch):
+    from dubber.guided_project import scenario_digest
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    original = tmp_path / "original.mp4"
+    rendered = tmp_path / "dubbed.mp4"
+    original.write_bytes(b"source")
+    rendered.write_bytes(b"render")
+    window.video.setText(str(original))
+    window._fill_table([{"id": "000", "start": 1.0, "end": 4.0,
+                         "source_text": "Hello", "czech_text": "Ahoj."}])
+    assert window._review_open_video(str(rendered))
+    old_digest = scenario_digest(window._table_to_segments())
+    window._guide_rendered_digest = old_digest
+    window._guide_review_digest = old_digest
+    window._guide_exported_digest = old_digest
+    assert window._wizard_stage() == "video"
+    window.table.item(0, 4).setText("Dobrý den.")
+    assert window._wizard_stage() == "review"
+    changed = scenario_digest(window._table_to_segments())
+    window._guide_review_digest = changed
+    assert window._wizard_stage() == "export"
+    window._guide_exported_digest = changed
+    assert window._wizard_stage() == "export" or window._wizard_stage() == "import"
     window.close()
     window.deleteLater()
     app.processEvents()

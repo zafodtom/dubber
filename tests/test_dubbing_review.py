@@ -61,3 +61,29 @@ def test_review_rejects_stale_video_or_duplicate_segment(tmp_path):
 
 def test_review_types_cover_requested_feedback():
     assert {"pronunciation", "text", "timing", "voice", "volume", "artifact"} <= set(ISSUE_TYPES)
+
+
+def test_project_review_notes_live_in_output_and_legacy_sidecar_remains_readable(tmp_path):
+    root = tmp_path / "Project"
+    root.mkdir()
+    out = root / "Output"
+    out.mkdir()
+    video = root / "Finished_CZE_DUB.mp4"
+    video.write_bytes(b"finished")
+    target = review_path(video)
+    assert target.parent == out
+    saved = save_review(video, {"003": {"type": "text", "note": "Opravit překlad", "position_ms": 1500}})
+    assert saved == out / "Finished_CZE_DUB_review.json"
+    assert load_review(video)["003"]["note"] == "Opravit překlad"
+
+    saved.unlink()
+    legacy = root / "Finished_CZE_DUB_review.json"
+    legacy.write_text(json.dumps({
+        "format": "dubber-video-review", "version": 1, "video": video.name,
+        "issues": [{"segment_id": "003", "type": "pronunciation",
+                    "note": "Starší poznámka", "position_ms": 1200}],
+    }), encoding="utf-8")
+    assert load_review(video)["003"]["note"] == "Starší poznámka"
+    save_review(video, load_review(video))
+    assert saved.is_file()
+    assert load_review(video)["003"]["note"] == "Starší poznámka"

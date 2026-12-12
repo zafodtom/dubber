@@ -7,6 +7,7 @@ import os
 import shutil
 import textwrap
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from .models import DubbingSegment, seconds_to_ts
@@ -58,11 +59,34 @@ def scenario_digest(segments):
 def save_checkpoint(params, segments, phase="prepared", reviewed=False):
     out = Path(params["output_dir"])
     out.mkdir(parents=True, exist_ok=True)
+    old = {}
+    checkpoint = out / STATE
+    if checkpoint.is_file():
+        try:
+            candidate = json.loads(checkpoint.read_text(encoding="utf-8-sig"))
+            if Path(candidate.get("video", "")).resolve() == Path(params["video"]).resolve():
+                old = candidate
+        except (OSError, ValueError, TypeError):
+            pass
     data = make_scenario(params["video"], segments)
     data.update(phase=phase, inputs=input_identity(params),
                 profile=params["xtts_profile"], provider=params["tts_provider"],
-                reviewed_digest=scenario_digest(segments) if reviewed else "")
+                reviewed_digest=scenario_digest(segments) if reviewed else "",
+                exported_digest=old.get("exported_digest", ""),
+                rendered_digest=old.get("rendered_digest", ""))
     atomic_text(out / STATE, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def mark_checkpoint_digest(params, field: str, digest: str):
+    """Record successful export/render without discarding the editable scenario."""
+    if field not in {"exported_digest", "rendered_digest"}:
+        raise ValueError("Nepodporovaný stav projektu.")
+    path = Path(params["output_dir"]) / STATE
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if Path(data["video"]).resolve() != Path(params["video"]).resolve():
+        raise ValueError("Výsledek nepatří otevřenému projektu.")
+    data[field] = digest
+    atomic_text(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def load_checkpoint(params):
@@ -143,6 +167,15 @@ def publish_outputs(params, result):
             tmp = dst.with_name(dst.name + "." + uuid.uuid4().hex + ".tmp")
             staged.append((tmp, dst))
             shutil.copyfile(src, tmp)
+        # Corrections must never silently erase the last published movie.
+        existing = [dst for dst in targets if dst.is_file()]
+        if existing:
+            history = out / "history" / (
+                datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+            )
+            history.mkdir(parents=True, exist_ok=False)
+            for previous in existing:
+                shutil.copy2(previous, history / previous.name)
         for tmp, dst in staged:
             os.replace(tmp, dst)
     finally:
