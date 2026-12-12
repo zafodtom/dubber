@@ -742,6 +742,9 @@ def test_descript_speaker_selection_is_editable_and_persisted(tmp_path, monkeypa
     assert window.table.columnCount() == 9
     assert window.table.cellWidget(0, 6).currentData() == "mom"
     assert window.table.cellWidget(1, 6).currentData() == "daughter"
+    # No hidden QTableWidgetItem may be painted behind the combo box.
+    assert window.table.item(0, 6) is None
+    assert window.table.item(1, 6) is None
     assert window.table.cellWidget(1, 6).findData("mom") >= 0
     before = scenario_digest(window._table_to_segments())
     window.table.cellWidget(1, 6).setCurrentIndex(
