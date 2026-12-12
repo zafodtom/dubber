@@ -851,7 +851,9 @@ class MainWindow(QMainWindow):
         self.load_scenario_btn.clicked.connect(self._load_scenario)
         row_actions.addWidget(self.load_scenario_btn)
         row_actions.addStretch(1)
-        script_lay.addLayout(row_actions)
+        self.scenario_advanced_actions = QWidget()
+        self.scenario_advanced_actions.setLayout(row_actions)
+        script_lay.addWidget(self.scenario_advanced_actions)
         self.script_tab = script_tab
         self.tabs.addTab(script_tab, "Český scénář")
         self.scenario_continue = QPushButton("Potvrdit scénář a pokračovat →")
@@ -1416,6 +1418,8 @@ class MainWindow(QMainWindow):
         # Hide background utilities unless the user explicitly opens them.
         for index in (0, 2, 3):
             self.tabs.setTabVisible(index, self._advanced_mode)
+        if hasattr(self, "scenario_advanced_actions"):
+            self.scenario_advanced_actions.setVisible(self._advanced_mode)
         self._wizard_refresh()
 
     def _wizard_open_advanced(self):
@@ -1455,6 +1459,12 @@ class MainWindow(QMainWindow):
         }
         self.wizard_next_btn.setText(labels[stage])
         self.wizard_next_btn.setEnabled(self.thread is None and not self.queue_active)
+        if hasattr(self, "guide_kaggle_btn"):
+            cloud_step = stage == "import"
+            for item in (self.guide_kaggle_btn, self.guide_folder_btn, self.guide_wait):
+                item.setVisible(cloud_step)
+        if hasattr(self, "guide_project_btn"):
+            self.guide_project_btn.setText("Změnit projekt…" if stage != "project" else "Otevřít projekt…")
 
     def _wizard_continue(self):
         stage = self._wizard_stage()
@@ -1570,6 +1580,7 @@ class MainWindow(QMainWindow):
             "Scénář potvrzen – připraven k exportu." if approved else
             "Scénář čeká na kontrolu a potvrzení (nebo byl změněn)."
         )
+        self._wizard_refresh()
 
     def _scenario_selection_changed(self, row, column, previous_row, previous_column):
         if not hasattr(self, "scenario_source"):
@@ -1690,6 +1701,7 @@ class MainWindow(QMainWindow):
         save_checkpoint(p, rows, reviewed=True)
         summary = export_job(out / "dub_job.dubjob", *self._cloud_context())
         self._log(f"Kaggle: exportováno {summary['exported']}, v cache {summary['skipped']}.")
+        self._wizard_refresh()
         self._on_job_ready(summary)
         if not self._guide_reading_ready:
             self._guided_action = "reading"
@@ -2652,7 +2664,7 @@ class MainWindow(QMainWindow):
             self.xtts_status.setText("načítání při prvním použití v dávce…")
 
         self._set_busy(True)
-        self.tabs.setCurrentWidget(self.log_tab)
+        self.tabs.setCurrentWidget(self.log_tab if self._advanced_mode else self.guide_tab)
         self.thread = QThread(self)
         self.worker = Worker(
             mode,
@@ -2893,6 +2905,7 @@ class MainWindow(QMainWindow):
             )
             self.queue_stop_btn.setEnabled(self.queue_active)
         self.status.setText("Pracuji…" if busy else "Připraveno.")
+        self._wizard_refresh()
 
     @Slot(str)
     def _log(self, text: str) -> None:
