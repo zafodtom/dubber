@@ -44,9 +44,10 @@ jobs:
           if (!$fromReleaseBranch -and !$fromManualDispatch) { exit 0 }
           if ($env:GITHUB_REF -eq 'refs/heads/main') { throw 'Development release cannot run from main.' }
           $base = python -c "from dubber import __version__; print(__version__)"
-          if ($base -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw 'Base version must be stable X.Y.Z' }
-          $nextPatch = [int]$Matches[3] + 1
-          $version = "{0}.{1}.{2}-dev.{3}" -f $Matches[1], $Matches[2], $nextPatch, $env:GITHUB_RUN_NUMBER
+          $versionMatch = [regex]::Match($base, '^(\d+)\.(\d+)\.(\d+)$')
+          if (!$versionMatch.Success) { throw 'Base version must be stable X.Y.Z' }
+          $nextPatch = [int]$versionMatch.Groups[3].Value + 1
+          $version = "{0}.{1}.{2}-dev.{3}" -f $versionMatch.Groups[1].Value, $versionMatch.Groups[2].Value, $nextPatch, $env:GITHUB_RUN_NUMBER
           ('__version__ = "' + $version + '"') | Set-Content dubber/__init__.py -Encoding utf8
           Write-Host "Publishing verified development release v$version"
       - name: Install dependencies
