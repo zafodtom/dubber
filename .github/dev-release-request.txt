@@ -1,0 +1,1 @@
+Dubber updater confirmation fix: queue modal prompt only after check QThread finishes, trigger download immediately on first Yes. Includes scenario review workflow from PR #8, based on updater PR #7.
