@@ -578,3 +578,58 @@ def test_open_project_folder_restores_scenario_and_finished_video(tmp_path, monk
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+def test_wizard_is_default_and_technical_controls_are_contextual(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    assert window.tabs.currentWidget() is window.guide_tab
+    assert not window.tabs.isTabVisible(0)  # manual settings
+    assert not window.tabs.isTabVisible(2)  # queue
+    assert not window.tabs.isTabVisible(3)  # detailed log
+    assert window.tabs.isTabVisible(1)
+    assert window.tabs.isTabVisible(window.tabs.indexOf(window.review_tab))
+    assert window.scenario_advanced_actions.isHidden()
+    # The manual rendering controls live in the advanced inputs page,
+    # not in a permanent footer shared by every wizard page.
+    assert window.prepare_btn.parentWidget() is not window.centralWidget()
+    assert window._wizard_stage() == "project"
+    assert window.wizard_next_btn.text().startswith("Otevřít projekt")
+    window._wizard_open_advanced()
+    assert window.tabs.isTabVisible(0)
+    assert window.scenario_advanced_actions.isHidden()
+    window.tabs.setCurrentWidget(window.script_tab)
+    assert not window.scenario_advanced_actions.isHidden()
+    window._wizard_open_advanced()
+    assert not window.tabs.isTabVisible(0)
+    assert window.tabs.currentWidget() is window.guide_tab
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_wizard_continue_routes_to_scenario_review_without_old_footer(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"video")
+    window.video.setText(str(source))
+    window._fill_table([{
+        "id": "000", "start": 0.0, "end": 2.0,
+        "source_text": "Hello", "czech_text": "Ahoj.",
+    }])
+    window._guide_ready = True
+    assert window._wizard_stage() == "review"
+    window._wizard_continue()
+    assert window.tabs.currentWidget() is window.script_tab
+    assert not window.scenario_continue.isHidden()
+    assert not window.scenario_advanced_actions.isVisible()
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
