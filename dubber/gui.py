@@ -363,7 +363,6 @@ class MainWindow(QMainWindow):
         self._guide_review_digest = ""
         self._review_video_path = ""
         self._review_notes = {}
-        self._review_media_loaded = False
         self._build_ui()
         self._load_settings()
         self._refresh_profiles()
@@ -1140,6 +1139,8 @@ class MainWindow(QMainWindow):
             self.review_player.setActiveAudioTrack(int(track))
 
     def _review_segment_changed(self, index):
+        if self._review_video_path and index >= 0:
+            self._review_seek_to_selected()
         sid = self.review_segment.itemData(index) if index >= 0 else None
         note = self._review_notes.get(str(sid), {}) if sid is not None else {}
         kind = self.review_type.findData(note.get("type", "pronunciation"))
@@ -1148,10 +1149,14 @@ class MainWindow(QMainWindow):
         self._review_set_enabled()
 
     def _review_select_current(self):
-        position = self.review_player.position() / 1000.0
+        milliseconds = self.review_player.position()
+        position = milliseconds / 1000.0
         for idx, seg in enumerate(self.segments):
             if float(seg["start"]) <= position <= float(seg["end"]):
                 self.review_segment.setCurrentIndex(idx)
+                # The "find in current time" action must preserve the exact
+                # audible position so pronunciation errors can be marked.
+                self.review_player.setPosition(milliseconds)
                 return
 
     def _review_jump_to_issue(self, row, _column):
@@ -2193,6 +2198,7 @@ class MainWindow(QMainWindow):
         self._filling_scenario_table = False
         self._scenario_selection_changed(self.table.currentRow(), 0, -1, -1)
         self._guide_review_status_update()
+        self._review_sync_segments()
 
     def _save_scenario(self) -> None:
         if not self.segments:
@@ -2519,6 +2525,10 @@ class MainWindow(QMainWindow):
                 )
             return
 
+        if files.get("video") and Path(files["video"]).is_file():
+            if self._review_open_video(files["video"]):
+                self.tabs.setCurrentWidget(self.review_tab)
+                self._log("Kontrola videa: výsledné MP4 otevřeno v přehrávači.")
         QMessageBox.information(self, APP_NAME, "Dabing je hotový.\n\n" + text)
 
     @Slot(str)
