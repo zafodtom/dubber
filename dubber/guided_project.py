@@ -47,7 +47,11 @@ def scenario_digest(segments):
     rows = []
     for item in segments:
         row = {key: item.get(key, "") for key in
-               ("id", "source_text", "czech_text", "delivery", "voice_profile", "speaker")}
+               ("id", "source_text", "czech_text", "delivery", "voice_profile")}
+        # Preserve digest compatibility for historical single-speaker projects.
+        # Speaker only changes the fingerprint when it is explicitly known.
+        if item.get("speaker"):
+            row["speaker"] = str(item["speaker"])
         row["start"] = float(item["start"])
         row["end"] = float(item["end"])
         row["seed_variant"] = max(0, int(item.get("seed_variant", 0)))
