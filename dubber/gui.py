@@ -1251,6 +1251,9 @@ class MainWindow(QMainWindow):
         return None
 
     def _review_czech_edited(self):
+        # Keep the selected line stable while typing a correction.
+        if self.review_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.review_player.pause()
         row = self.review_segment.currentIndex()
         if row < 0 or row >= len(self.segments):
             return
