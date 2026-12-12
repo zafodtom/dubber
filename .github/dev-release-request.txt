@@ -1,0 +1,1 @@
+Fix overlapping text in speaker table QComboBox cells, regressions. Based on multi-speaker Descript PR #15 + UI fix PR #16.
