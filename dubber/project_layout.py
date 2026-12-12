@@ -59,3 +59,41 @@ def discover_project(folder: str | Path) -> ProjectLayout:
     files = {key: paths[0] for key, paths in groups.items() if len(paths) == 1}
     ambiguous = {key: tuple(paths) for key, paths in groups.items() if len(paths) > 1}
     return ProjectLayout(root, input_dir, output_dir, files, ambiguous)
+
+
+def find_rendered_video(root: str | Path, source_video: str | Path) -> Path | None:
+    """Find a finished render belonging to this project's input, never a random MP4.
+
+    Prefer a published guided output when present, otherwise the most recent
+    native Dubber render. No recursive search into unrelated folders.
+    """
+    base = Path(root)
+    source = Path(source_video)
+    if not source.name:
+        return None
+    published = base / f"{source.stem}_CZE_DUB.mp4"
+    if published.is_file():
+        return published
+    output = base / "Output"
+    if not output.is_dir():
+        return None
+    candidates = [
+        p for p in output.glob("*.mp4")
+        if p.is_file()
+        and p.name.startswith(source.stem + "_")
+        and p.name.endswith("_CZ_dubbed.mp4")
+    ]
+    return max(candidates, key=lambda p: (p.stat().st_mtime_ns, p.name), default=None)
+
+
+def find_rendered_project(output_dir: str | Path, source_video: str | Path) -> Path | None:
+    """Fallback to a previously generated detailed project when no checkpoint exists."""
+    folder = Path(output_dir)
+    stem = Path(source_video).stem
+    if not folder.is_dir():
+        return None
+    candidates = [
+        p for p in folder.glob("*_dubbing_project.json")
+        if p.is_file() and p.name.startswith(stem + "_")
+    ]
+    return max(candidates, key=lambda p: (p.stat().st_mtime_ns, p.name), default=None)
