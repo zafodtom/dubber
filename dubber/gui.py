@@ -1773,9 +1773,9 @@ class MainWindow(QMainWindow):
             if digest != self._guide_review_digest:
                 answer = QMessageBox.question(
                     self, APP_NAME,
-                    f"Potvrdit {len(rows)} českých replik pro Kaggle?\n"
-                    "Zkontrolujte texty v záložce Dabingový scénář.\n"
-                    "Po potvrzení se vytvoří zakázka přesně z těchto textů.",
+                    f"Potvrdit aktuální český scénář ({len(rows)} replik)?\n"
+                    "Do Kaggle se zařadí jen repliky, pro které chybí použitelný hlas v cache.\n"
+                    "Ostatní již hotové hlasy zůstanou zachované.",
                 )
                 if answer != QMessageBox.StandardButton.Yes:
                     return
