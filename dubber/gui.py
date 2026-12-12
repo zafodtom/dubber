@@ -355,6 +355,7 @@ class MainWindow(QMainWindow):
         self.profile_store = XttsProfileStore()
         self._xtts_error_active = False
         self._guided_action = None
+        self._advanced_mode = False
         self._guide_ready = False
         self._guide_export_after_prepare = False
         self._guide_input_snapshot = None
@@ -851,7 +852,11 @@ class MainWindow(QMainWindow):
         row_actions.addWidget(self.load_scenario_btn)
         row_actions.addStretch(1)
         script_lay.addLayout(row_actions)
-        self.tabs.addTab(script_tab, "2. Dabingový scénář")
+        self.script_tab = script_tab
+        self.tabs.addTab(script_tab, "Český scénář")
+        self.scenario_continue = QPushButton("Potvrdit scénář a pokračovat →")
+        self.scenario_continue.clicked.connect(self._wizard_confirm_scenario)
+        script_lay.addWidget(self.scenario_continue)
 
         self.queue_tab = QWidget()
         queue_lay = QVBoxLayout(self.queue_tab)
@@ -925,7 +930,12 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.cancel_btn)
         controls.addStretch(1)
         controls.addWidget(self.full_btn)
-        outer.addLayout(controls)
+        # Legacy manual operations remain available only in the advanced
+        # input/settings page, never across every wizard step.
+        advanced_actions = QWidget()
+        advanced_actions_layout = QVBoxLayout(advanced_actions)
+        advanced_actions_layout.setContentsMargins(0, 0, 0, 0)
+        advanced_actions_layout.addLayout(controls)
         cloud_controls = QHBoxLayout()
         self.cloud_export_btn = QPushButton("Kaggle: export zakázky…")
         self.cloud_import_btn = QPushButton("Kaggle: import výsledků…")
@@ -934,7 +944,8 @@ class MainWindow(QMainWindow):
         cloud_controls.addWidget(self.cloud_export_btn)
         cloud_controls.addWidget(self.cloud_import_btn)
         cloud_controls.addStretch(1)
-        outer.addLayout(cloud_controls)
+        advanced_actions_layout.addLayout(cloud_controls)
+        form.addRow("Pokročilé operace", advanced_actions)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
@@ -944,8 +955,9 @@ class MainWindow(QMainWindow):
         self._build_guide()
         self._build_review()
         self.tabs.currentChanged.connect(lambda _: self._guide_visibility())
-        self._advanced_controls = [self.prepare_btn, self.render_btn, self.rebuild_btn, self.repair_btn, self.full_btn, self.cloud_export_btn, self.cloud_import_btn]
         self._guide_visibility()
+        # The wizard is the entry point; advanced tabs are opt-in.
+        self.tabs.setCurrentWidget(self.guide_tab)
 
     def _build_review(self):
         """Review a rendered MP4 without changing the synthesis project/cache."""
@@ -1382,9 +1394,12 @@ class MainWindow(QMainWindow):
         self.guide_status = QLabel("")
         self.guide_status.setWordWrap(True)
         lay.addWidget(self.guide_status)
-        advanced = QPushButton("Pokročilé nastavení a ruční podklady")
-        advanced.clicked.connect(lambda: self.tabs.setCurrentIndex(0))
-        lay.addWidget(advanced)
+        self.wizard_next_btn = QPushButton("Pokračovat →")
+        self.wizard_next_btn.clicked.connect(self._wizard_continue)
+        lay.addWidget(self.wizard_next_btn)
+        self.wizard_advanced_btn = QPushButton("Pokročilé nástroje…")
+        self.wizard_advanced_btn.clicked.connect(self._wizard_open_advanced)
+        lay.addWidget(self.wizard_advanced_btn)
         lay.addStretch(1)
         self.tabs.addTab(self.guide_tab, "Průvodce")
         for field in (self.video, self.en_srt, self.en_vtt, self.cz_srt, self.tr_en, self.tr_cz, self.output):
@@ -1392,9 +1407,78 @@ class MainWindow(QMainWindow):
         self.xtts_profile.currentTextChanged.connect(lambda _: self._refresh_guide())
 
     def _guide_visibility(self):
-        guided = self.tabs.currentWidget() is self.guide_tab
-        for widget in getattr(self, "_advanced_controls", []):
-            widget.setVisible(not guided)
+        if not hasattr(self, "guide_tab") or not hasattr(self, "review_tab"):
+            return
+        for widget in (self.guide_prepare_btn, self.guide_review_btn,
+                       self.guide_approve_btn, self.guide_import_btn,
+                       self.guide_finish_btn):
+            widget.hide()  # actions are routed through the single Continue button
+        # Hide background utilities unless the user explicitly opens them.
+        for index in (0, 2, 3):
+            self.tabs.setTabVisible(index, self._advanced_mode)
+        self._wizard_refresh()
+
+    def _wizard_open_advanced(self):
+        self._advanced_mode = not self._advanced_mode
+        self._guide_visibility()
+        if self._advanced_mode:
+            self.tabs.setCurrentIndex(0)
+        else:
+            self.tabs.setCurrentWidget(self.guide_tab)
+
+    def _wizard_stage(self):
+        if not self.video.text() or not Path(self.video.text()).is_file():
+            return "project"
+        if not self.segments:
+            return "prepare"
+        confirmed = bool(self._guide_review_digest and
+                         scenario_digest(self._table_to_segments()) == self._guide_review_digest)
+        if not confirmed:
+            return "review"
+        if self._review_video_path and Path(self._review_video_path).is_file():
+            return "video"
+        if self.output.text() and (Path(self.output.text()) / "dub_job.dubjob").is_file():
+            return "import"
+        return "export"
+
+    def _wizard_refresh(self):
+        if not hasattr(self, "wizard_next_btn"):
+            return
+        stage = self._wizard_stage()
+        labels = {
+            "project": "Otevřít projekt →",
+            "prepare": "Pokračovat – připravit český scénář →",
+            "review": "Pokračovat – zkontrolovat český text →",
+            "export": "Pokračovat – vytvořit Kaggle zakázku →",
+            "import": "Pokračovat – načíst výsledek Kaggle →",
+            "video": "Pokračovat – zkontrolovat hotové video →",
+        }
+        self.wizard_next_btn.setText(labels[stage])
+        self.wizard_next_btn.setEnabled(self.thread is None and not self.queue_active)
+
+    def _wizard_continue(self):
+        stage = self._wizard_stage()
+        if stage == "project":
+            self._guide_open()
+        elif stage == "prepare":
+            self._guide_prepare()
+        elif stage == "review":
+            self._guide_open_review()
+        elif stage == "export":
+            self._guide_approve_and_export()
+        elif stage == "import":
+            self._guide_import()
+        elif stage == "video":
+            self.tabs.setCurrentWidget(self.review_tab)
+
+    def _wizard_confirm_scenario(self):
+        if not self.segments:
+            QMessageBox.information(self, APP_NAME, "Nejdřív připravte český scénář.")
+            return
+        self._guide_approve_and_export()
+        if self._guide_review_digest and scenario_digest(self._table_to_segments()) == self._guide_review_digest:
+            self.tabs.setCurrentWidget(self.guide_tab)
+        self._wizard_refresh()
 
     def _refresh_guide(self):
         if not hasattr(self, "guide_inputs"):
@@ -1410,6 +1494,7 @@ class MainWindow(QMainWindow):
                   ("CZ SRT",self.cz_srt),("EN přepis",self.tr_en),("CZ přepis",self.tr_cz))
         self.guide_inputs.setText("\n".join(f"{name}: {Path(field.text()).name if field.text() else '—'}" for name,field in fields)
                                   + "\nOutput: " + self.output.text())
+        self._wizard_refresh()
 
     def _guide_voice_changed(self, name):
         if name:
