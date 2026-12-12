@@ -23,8 +23,16 @@ def select_job(root="/kaggle/input", explicit=None):
         if len(z.namelist()) != len(set(z.namelist())):
             raise ValueError("Duplicate archive members")
         manifest = json.loads(z.read("manifest.json"))
-        if manifest.get("schema_version") != 1:
+        schema = manifest.get("schema_version")
+        if schema not in (1, 2):
             raise ValueError("Unsupported job schema")
+        if schema == 2:
+            if manifest.get("sampling_contract") != "moss-rc2-seed-per-segment":
+                raise ValueError("Unknown seeded-sampling contract")
+            for segment in manifest["segments"]:
+                seed = segment.get("seed")
+                if type(seed) is not int or not 1 <= seed <= 2**31 - 1:
+                    raise ValueError("Invalid per-segment seed")
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", manifest["job_id"]):
             raise ValueError("Invalid job ID")
         for voice in manifest["voices"]:
@@ -54,3 +62,44 @@ def package_versions():
         except md.PackageNotFoundError:
             versions[package] = "not installed"
     return versions
+
+
+
+def seed_for_segment(manifest, segment):
+    """Use exactly the seed required by the Dubber RC2 job.
+
+    A Kaggle synthesizer MUST call torch.manual_seed(seed) immediately
+    before generating the given segment, not once for the whole batch.
+    """
+    if manifest["schema_version"] == 2:
+        if manifest.get("sampling_contract") != "moss-rc2-seed-per-segment":
+            raise ValueError("Unrecognized seed contract")
+        seed = segment["seed"]
+        if type(seed) is not int or not 1 <= seed <= 2**31 - 1:
+            raise ValueError("Invalid seed")
+        return seed
+    return 1234
+
+
+def finish_manifest(manifest, *, source_sha256, results, tts_revision, codec_revision):
+    """Construct a result envelope, including proof of per-segment seeding.
+
+    Only call once each requested segment has actually been synthesized with
+    seed_for_segment(). Publishing the RC2 contract for an RC1 renderer
+    violates the protocol and risks an unchanged defective take.
+    """
+    result = {
+        "schema_version": manifest["schema_version"],
+        "job_id": manifest["job_id"],
+        "input_sha256": source_sha256,
+        "tts_revision": tts_revision,
+        "codec_revision": codec_revision,
+        "results": results,
+    }
+    if manifest["schema_version"] == 2:
+        result["sampling_contract"] = "moss-rc2-seed-per-segment"
+        result["seeds"] = {
+            segment["id"]: seed_for_segment(manifest, segment)
+            for segment in manifest["segments"]
+        }
+    return result

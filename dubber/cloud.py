@@ -24,7 +24,7 @@ def payload_for(seg, session, available):
         "profile": session.profile_identity(seg.voice_profile),
         "language": "Czech", "target_seconds": round(available, 6),
         "seed_variant": int(seg.seed_variant),
-        "sampling": "rc1-batch32-seed1234",
+        "sampling": ("rc2-individual-seed" if seg.seed_variant else "rc1-batch32-seed1234"),
     }
 
 
@@ -60,6 +60,9 @@ def export_job(path, segments, session, cache, available_seconds):
     path = Path(path)
     voices, rows, mapping, voice_ids = [], [], {}, {}
     skipped = 0
+    # Keep RC1 for ordinary jobs and use RC2 only when a marked take really
+    # requires a different seed. Never upload RC2 to a legacy notebook.
+    seeded_job = False
     if len({s.id for s in segments}) != len(segments):
         raise ValueError("Duplicitní ID replik.")
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
@@ -96,18 +99,25 @@ def export_job(path, segments, session, cache, available_seconds):
                     voice_ids[identity] = vid
                     voices.append({"id": vid, "file": member})
                 sid = f"{len(rows)+1:06d}"
-                # RC1 uses a common batch seed, not individual seed variants.
-                # Local corrections remain the supported way to change seeds.
-                if seg.seed_variant:
-                    raise ValueError("Cloud RC1 nepodporuje individuální seed; regenerujte tuto repliku lokálně.")
+                seeded_job = seeded_job or bool(seg.seed_variant)
                 rows.append({"id": sid, "voice_id": voice_ids[identity],
                              "text": seg.czech_text, "language": "Czech",
-                             "target_seconds": payload["target_seconds"]})
+                             "target_seconds": payload["target_seconds"],
+                             "seed": 1234 + int(seg.seed_variant)})
                 mapping[sid] = {"segment_id": seg.id, "payload": payload}
             if not rows:
                 return {"exported": 0, "skipped": skipped}
-            manifest = {"schema_version": 1, "job_id": uuid.uuid4().hex,
-                        "voices": voices, "segments": rows}
+            # RC2 requires the upgraded Kaggle notebook. A distinct schema
+            # prevents silently ignoring per-segment seeds and reusing a bad take.
+            manifest = {"schema_version": 2 if seeded_job else 1,
+                        "job_id": uuid.uuid4().hex,
+                        "voices": voices,
+                        "segments": rows if seeded_job else [
+                            {k: v for k, v in row.items() if k != "seed"}
+                            for row in rows
+                        ]}
+            if seeded_job:
+                manifest["sampling_contract"] = "moss-rc2-seed-per-segment"
             z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
         target.replace(path)
     # Keep local cache identities outside the uploaded archive.
@@ -115,7 +125,10 @@ def export_job(path, segments, session, cache, available_seconds):
     sidecar.write_text(json.dumps({"job_id": manifest["job_id"],
         "input_sha256": sha256_file(path), "mapping": mapping},
         ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"exported": len(rows), "skipped": skipped}
+    summary = {"exported": len(rows), "skipped": skipped}
+    if manifest["schema_version"] == 2:
+        summary["cloud_protocol"] = "RC2"
+    return summary
 
 
 def import_result(job_path, result_path, segments, session, cache, available_seconds):
@@ -132,9 +145,17 @@ def import_result(job_path, result_path, segments, session, cache, available_sec
         if len(names) != len(set(names)):
             raise ValueError("Duplicitní soubory v ZIP.")
         meta = json.loads(z.read("manifest.json"))
-        expected = {"schema_version": 1, "job_id": local["job_id"],
+        with zipfile.ZipFile(job_path) as input_zip:
+            source = json.loads(input_zip.read("manifest.json"))
+        schema = source["schema_version"]
+        expected = {"schema_version": schema, "job_id": local["job_id"],
                     "input_sha256": local["input_sha256"],
                     "tts_revision": TTS_REV, "codec_revision": CODEC_REV}
+        if schema == 2:
+            expected["sampling_contract"] = "moss-rc2-seed-per-segment"
+            expected["seeds"] = {
+                row["id"]: row["seed"] for row in source["segments"]
+            }
         for field, value in expected.items():
             if meta.get(field) != value:
                 raise ValueError(f"Nesoulad {field}: očekáváno {value}, výsledek {meta.get(field)}. "

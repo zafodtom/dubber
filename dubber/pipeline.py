@@ -551,13 +551,17 @@ class DubberPipeline:
                                     if self.cache_enabled and seg.id not in self.force_segment_ids
                                     else None
                                 )
-                                if reuse_cached_only and attempt == 0 and not seg.seed_variant:
+                                if reuse_cached_only and attempt == 0 and restored is None:
+                                    # RC2 cloud takes carry their own seed in
+                                    # the cache key. Prefer a local candidate
+                                    # when one exists, otherwise reuse the
+                                    # imported cloud take for that exact seed.
                                     cloud_payload = cloud_payload_for(seg, speech, available)
                                     cloud_meta = self.cache.restore(cloud_payload, final_audio)
                                     if cloud_meta is not None:
                                         restored = cloud_meta
                                         cache_key = self.cache.key(cloud_payload)
-                                        self.log(f"MOSS [{seg.id}]: Kaggle cache HIT")
+                                        self.log(f"MOSS [{seg.id}]: Kaggle cache HIT (seed {seg.seed_variant})")
                                 if restored is None:
                                     if reuse_cached_only:
                                         self.log(f"MOSS [{seg.id}]: bez hotového WAV v cache; přeskočeno.")

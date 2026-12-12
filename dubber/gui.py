@@ -1821,6 +1821,9 @@ class MainWindow(QMainWindow):
         mark_checkpoint_digest(p, "exported_digest", scenario_digest(rows))
         self._guide_exported_digest = scenario_digest(rows)
         self._log(f"Kaggle: exportováno {summary['exported']}, v cache {summary['skipped']}.")
+        if summary.get("cloud_protocol") == "RC2":
+            self._log("Kaggle RC2: zakázka obsahuje individuální seedy opravovaných replik.")
+            self._log("POZOR: starý Kaggle RC1 notebook ji nepodporuje; použijte notebooks/kaggle_rc2_runner.py.")
         self._wizard_refresh()
         self._on_job_ready(summary)
         if not self._guide_reading_ready:
@@ -1837,9 +1840,12 @@ class MainWindow(QMainWindow):
             self.guide_status.setText("Zakázka je připravena. Nahrajte dub_job.dubjob do Kaggle.")
             self.tabs.setCurrentWidget(self.guide_tab)
             # Non-modal notification: translation continues in the worker.
+            details = ("Kaggle zakázka RC2 obsahuje opravy s individuálním seedem.\\n"
+                       "Vyžaduje nový Kaggle RC2 runner; původní notebook RC1 není kompatibilní."
+                       if summary.get("cloud_protocol") == "RC2"
+                       else "Kaggle zakázka je připravena. Můžete ji nahrát.")
             self._job_notice = QMessageBox(QMessageBox.Icon.Information, APP_NAME,
-                "Kaggle zakázka je připravena. Můžete ji nahrát; překlad titulků probíhá nezávisle.",
-                QMessageBox.StandardButton.Ok, self)
+                details, QMessageBox.StandardButton.Ok, self)
             self._job_notice.setModal(False)
             self._job_notice.show()
         else:
