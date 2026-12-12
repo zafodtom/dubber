@@ -381,3 +381,45 @@ def test_updater_starts_download_on_first_confirmation_after_check_thread_finish
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+def test_scenario_editor_updates_selected_czech_line_and_supports_column_resize(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QHeaderView
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._fill_table([
+        {"id": "000", "start": 0.0, "end": 2.0,
+         "source_text": "The original first sentence.",
+         "czech_text": "Původní překlad.", "locked_text": True},
+        {"id": "001", "start": 2.5, "end": 5.0,
+         "source_text": "The second sentence.",
+         "czech_text": "Druhá věta."},
+    ])
+
+    header = window.table.horizontalHeader()
+    assert header.sectionResizeMode(4) == QHeaderView.ResizeMode.Interactive
+    width = window.table.columnWidth(4)
+    window.table.setColumnWidth(4, width + 55)
+    assert window.table.columnWidth(4) == width + 55
+
+    window.table.setCurrentCell(0, 4)
+    assert window.scenario_source.toPlainText() == "The original first sentence."
+    assert window.scenario_czech.toPlainText() == "Původní překlad."
+    window.scenario_czech.setPlainText("Nová česká věta.\\nDruhý řádek.")
+    assert window.table.item(0, 4).text() == "Nová česká věta.\\nDruhý řádek."
+    assert window._table_to_segments()[0]["czech_text"] == "Nová česká věta.\\nDruhý řádek."
+    assert window.segments[0]["locked_text"] is False
+    window.table.setCurrentCell(1, 4)
+    assert window.scenario_czech.toPlainText() == "Druhá věta."
+    assert window.scenario_source.toPlainText() == "The second sentence."
+    assert window.table.item(0, 4).text().startswith("Nová česká")
+
+    # Editing directly in the table stays in sync with the larger editor.
+    window.table.item(1, 4).setText("Změněná druhá věta.")
+    assert window.scenario_czech.toPlainText() == "Změněná druhá věta."
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
