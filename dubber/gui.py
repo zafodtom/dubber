@@ -1104,8 +1104,7 @@ class MainWindow(QMainWindow):
         if not self._guide_ready or not self.segments:
             QMessageBox.information(self, APP_NAME, "Nejdřív připravte český scénář.")
             return
-        self.tabs.setCurrentWidget(self.table.parentWidget().parentWidget()
-                                    if False else self.tabs.widget(1))
+        self.tabs.setCurrentIndex(1)
         self.table.setCurrentCell(0, 4)
         self.table.setFocus()
         self._log("Kontrola scénáře: upravte české texty v tabulce a poté je potvrďte v průvodci.")
@@ -1207,6 +1206,8 @@ class MainWindow(QMainWindow):
             p = self._guide_params()
             if not self._guide_ready or self._guide_input_snapshot != input_identity(p):
                 raise ValueError("Vstupy se změnily nebo chybí scénář. Připravte zakázku znovu.")
+            if not self._guide_review_digest or scenario_digest(self._table_to_segments()) != self._guide_review_digest:
+                raise ValueError("Český scénář je od posledního exportu změněn. Potvrďte a znovu exportujte Kaggle zakázku.")
             out = Path(p["output_dir"])
             job = out / "dub_job.dubjob"
             if not job.is_file():
@@ -1897,6 +1898,9 @@ class MainWindow(QMainWindow):
 
     def _cloud_export(self):
         try:
+            if self._guide_ready and (not self._guide_review_digest or
+                                      scenario_digest(self._table_to_segments()) != self._guide_review_digest):
+                raise ValueError("Před exportem do Kaggle potvrďte český scénář v průvodci.")
             context = self._cloud_context()
             path, _ = QFileDialog.getSaveFileName(
                 self, "Export Kaggle zakázky", str(Path(self.output.text() or ".") / "dub_job.dubjob"), "DUBBER zakázka (*.dubjob)")
