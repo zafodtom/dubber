@@ -1,0 +1,1 @@
+Fix Windows WinError 5 when publishing rendered MP4 while QtMediaPlayer holds previous output. Release player before rebuild and add standalone republish without rerender. Regression tests.
