@@ -50,6 +50,23 @@ def parse_srt(path: str | Path) -> list[SubtitleCue]:
     return cues
 
 
+def parse_descript_srt(path: str | Path) -> list[SubtitleCue]:
+    """Optional SRT fallback with Descript's speaker-turn markers.
+
+    Unlike Czech SRT, imported English speaker-labeled text may carry
+    role prefixes which must not be sent to TTS.
+    """
+    cues = parse_srt(path)
+    speaker = ""
+    for cue in cues:
+        found = _DESCRIPT_SPEAKER_RE.match(cue.text)
+        if found:
+            speaker = found.group("speaker").strip()
+            cue.text = found.group("text")
+        cue.speaker = speaker
+    return cues
+
+
 def read_transcript(path: str | Path | None) -> str:
     if not path:
         return ""
@@ -121,12 +138,13 @@ def build_groups(en_cues: list[SubtitleCue], cz_cues: list[SubtitleCue] | None =
         draft = _overlap_text(start, end, cz_cues)
         groups.append(DubbingSegment(
             id=f"{len(groups):03d}", start=start, end=end,
-            source_text=source, draft_czech=draft,
+            source_text=source, draft_czech=draft, speaker=buf[0].speaker,
         ))
         buf.clear()
 
     for i, cue in enumerate(en_cues):
-        if buf and cue.start - buf[-1].end >= hard_pause:
+        if buf and (cue.start - buf[-1].end >= hard_pause
+                    or cue.speaker != buf[-1].speaker):
             flush()
 
         buf.append(cue)
@@ -137,7 +155,7 @@ def build_groups(en_cues: list[SubtitleCue], cz_cues: list[SubtitleCue] | None =
 
         if next_cue is None:
             flush()
-        elif next_gap >= hard_pause:
+        elif next_gap >= hard_pause or next_cue.speaker != cue.speaker:
             flush()
         elif span >= hard_max:
             flush()
