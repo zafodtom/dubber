@@ -2759,7 +2759,6 @@ class MainWindow(QMainWindow):
                 f"{s['end'] - s['start']:.2f}",
                 s.get("czech_text", ""),
                 s.get("delivery", ""),
-                s.get("speaker", ""),
             ]
             for col, value in enumerate(vals):
                 item = QTableWidgetItem(str(value))
@@ -2769,6 +2768,10 @@ class MainWindow(QMainWindow):
                     item.setToolTip("Text pochází z českého SRT. Po ruční úpravě se odemkne.")
                 self.table.setItem(row, col, item)
 
+            # Column 6 contains a QComboBox only. An underlying
+            # QTableWidgetItem would also paint its text through the
+            # native Windows combo background, producing doubled letters.
+            self.table.takeItem(row, 6)
             speaker_combo = QComboBox()
             speaker_combo.addItem("(neurčeno)", "")
             for speaker in speakers:
