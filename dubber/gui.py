@@ -21,7 +21,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTableWidget,
+    QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QScrollArea, QSpinBox, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -339,6 +339,9 @@ class MainWindow(QMainWindow):
         self.auto_update.setChecked(True)
         self._update_thread = None
         self._downloaded_update = None
+        self._update_progress_dialog = None
+        self._update_download_active = False
+        self._update_had_error = False
         self.update_channel.toggled.connect(lambda _: self._save_settings())
         self.auto_update.toggled.connect(lambda _: self._save_settings())
         self.resize(1260, 880)
@@ -393,34 +396,90 @@ class MainWindow(QMainWindow):
         if answer == QMessageBox.StandardButton.Yes:
             self._pending_update = update
 
+    def _update_close_progress(self):
+        dialog = self._update_progress_dialog
+        self._update_progress_dialog = None
+        if dialog is not None:
+            dialog.hide()
+            dialog.deleteLater()
+
+    def _update_start_download(self, update):
+        self._update_silent = False
+        self._update_download_active = True
+        self._update_had_error = False
+        self._downloaded_update = None
+        dialog = QProgressDialog(
+            f"Stahuji a ověřuji aktualizaci Dubber {update['version']}…",
+            "", 0, 100, self,
+        )
+        dialog.setCancelButton(None)
+        dialog.setAutoClose(False)
+        dialog.setMinimumDuration(0)
+        dialog.setWindowModality(Qt.WindowModality.NonModal)
+        dialog.setValue(0)
+        dialog.show()
+        self._update_progress_dialog = dialog
+        self.status.setText(f"Stahuji aktualizaci {update['version']}: 0 %")
+        self._log(f"Aktualizace: začínám stahovat {update['name']} ({update['size']/1024**2:.1f} MB).")
+        self._update_thread = UpdateWorker(False, update=update, parent=self)
+        self._update_thread.result.connect(self._update_downloaded)
+        self._update_thread.error.connect(self._update_error)
+        self._update_thread.percent.connect(self._update_download_progress)
+        self._update_thread.finished.connect(self._update_done)
+        self._update_thread.start()
+
+    @Slot(int)
+    def _update_download_progress(self, value):
+        if not self._update_download_active:
+            return
+        value = max(0, min(100, value))
+        self.status.setText(f"Stahuji aktualizaci: {value} %")
+        if self._update_progress_dialog is not None:
+            self._update_progress_dialog.setValue(value)
+
     @Slot()
     def _update_done(self):
         old = self._update_thread
         self._update_thread = None
-        old.deleteLater()
+        if old is not None:
+            old.deleteLater()
         pending = getattr(self, "_pending_update", None)
         if pending:
             self._pending_update = None
-            self._update_silent = False
-            self._update_thread = UpdateWorker(False, update=pending, parent=self)
-            self._update_thread.result.connect(self._update_downloaded)
-            self._update_thread.error.connect(self._update_error)
-            self._update_thread.percent.connect(lambda p: self.status.setText(f"Stahuji aktualizaci: {p} %"))
-            self._update_thread.finished.connect(self._update_done)
-            self._update_thread.start()
-        elif self._downloaded_update:
-            QTimer.singleShot(0, self._install_downloaded_update)
+            self._update_start_download(pending)
+            return
+        if self._update_download_active:
+            self._update_download_active = False
+            self._update_close_progress()
+            if self._downloaded_update:
+                self.status.setText("Instalátor ověřen – připraven k instalaci.")
+                QTimer.singleShot(0, self._install_downloaded_update)
+            elif not self._update_had_error:
+                self._update_error("Stahování skončilo bez instalátoru. Zkontrolujte záznam v záložce Průběh.")
 
     @Slot(str)
     def _update_error(self, detail):
+        was_downloading = self._update_download_active
+        self._update_had_error = True
         self._log("Aktualizace: " + detail)
-        if not self._update_silent:
-            QMessageBox.warning(self, APP_NAME, detail)
+        self.status.setText("Aktualizace selhala.")
+        self._update_close_progress()
+        # Download errors must never be swallowed because the initial
+        # automatic check happened to be silent.
+        if was_downloading or not self._update_silent:
+            QMessageBox.warning(self, APP_NAME, "Aktualizace se nepodařila:\n" + detail)
 
     @Slot(object)
     def _update_downloaded(self, path):
-        self._downloaded_update = path
-        self._log("Instalátor stažen a ověřen pomocí SHA-256.")
+        self._downloaded_update = str(path)
+        self._log("Instalátor stažen a ověřen pomocí SHA-256: " + str(path))
+        self.status.setText("Aktualizace stažena a ověřena.")
+        # Signal ordering between result and QThread.finished should not
+        # silently lose the installation offer.
+        if self._update_thread is None:
+            self._update_download_active = False
+            self._update_close_progress()
+            QTimer.singleShot(0, self._install_downloaded_update)
 
     def _install_downloaded_update(self):
         if not self._downloaded_update:
