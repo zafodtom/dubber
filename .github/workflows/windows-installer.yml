@@ -127,7 +127,7 @@ jobs:
           Copy-Item THIRD_PARTY_NOTICES.md "release/DUBBER_THIRD_PARTY_NOTICES_$version.md"
           Copy-Item build/ffmpeg-bundle/FFMPEG_SOURCE_OFFER.txt "release/FFMPEG_SOURCE_OFFER_$version.txt"
           Copy-Item build/DEPENDENCY_VERSIONS.txt "release/DEPENDENCY_VERSIONS_$version.txt"
-          Copy-Item build/THIRD_PARTY_LICENSES "release/THIRD_PARTY_LICENSES_$version" -Recurse
+          Compress-Archive -Path build/THIRD_PARTY_LICENSES -DestinationPath "release/THIRD_PARTY_LICENSES_$version.zip"
           (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() | Set-Content "$exe.sha256" -Encoding ascii
           $version | Set-Content release/RELEASE_VERSION.txt -NoNewline -Encoding ascii
       - name: Upload installer for development testing
@@ -162,7 +162,8 @@ jobs:
           if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $checksum) { throw "Checksum mismatch" }
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) { throw "Release already exists; bump the version instead of replacing it." }
-          gh release create $tag release/* --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "DUBBER $version (Development)" --notes "Development build. Unsigned Windows x64 installer."
+          $assets = @(Get-ChildItem release -File | Where-Object { $_.Name -ne "RELEASE_VERSION.txt" } | ForEach-Object { $_.FullName })
+          gh release create $tag $assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "DUBBER $version (Development)" --notes "Development build. Unsigned Windows x64 installer."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   repair-release-checksum:
