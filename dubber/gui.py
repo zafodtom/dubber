@@ -29,7 +29,7 @@ from . import __version__
 from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
 from .project_layout import discover_project
-from .guided_project import save_checkpoint, load_checkpoint, prepare_reading, publish_outputs, input_identity, READING, ORIGINAL
+from .guided_project import save_checkpoint, load_checkpoint, prepare_reading, publish_outputs, input_identity, scenario_digest, READING, ORIGINAL
 from .voice_clip import VoiceClipDialog, extract_voice_clip
 from .updater import check_update, download_update
 from .pipeline import DubberPipeline
@@ -195,19 +195,14 @@ class Worker(QObject):
                 )
                 if self.mode == "prepare":
                     if p.get("guided"):
+                        # The user must review/edit the translated lines BEFORE
+                        # a cloud job containing those lines can be generated.
                         save_checkpoint(p, [asdict(s) for s in segments])
                         out = Path(p["output_dir"])
-                        # New input identity invalidates prior reading subtitles.
                         for name in (READING, ORIGINAL):
                             (out / name).unlink(missing_ok=True)
-                        session = MossSession(profiles=XttsProfileStore().available(),
-                                              default_profile=p["xtts_profile"])
-                        summary = export_job(out / "dub_job.dubjob", segments, session,
-                                             TTSCache(), DubberPipeline._available_seconds)
                         self.prepared.emit([asdict(s) for s in segments], instruction)
-                        self.job_ready.emit(summary)
-                        prepare_reading(p, pipe.ai, self._reading_log)
-                        self.finished.emit({"utility": "reading_ready"})
+                        self.finished.emit({"utility": "scenario_review_ready"})
                     else:
                         self.prepared.emit([asdict(s) for s in segments], instruction)
                     return
@@ -361,6 +356,7 @@ class MainWindow(QMainWindow):
         self._guide_input_snapshot = None
         self._guide_reading_ready = False
         self._guide_cloud_ready = False
+        self._guide_review_digest = ""
         self._build_ui()
         self._load_settings()
         self._refresh_profiles()
@@ -789,6 +785,7 @@ class MainWindow(QMainWindow):
         ))
 
         self.table = QTableWidget(0, 8)
+        self.table.itemChanged.connect(self._on_scenario_item_changed)
         self.table.setHorizontalHeaderLabels([
             "ID", "Start", "Konec", "Okno [s]", "Český dabing",
             "Lokální intonace", "XTTS profil", "Stav",
@@ -913,7 +910,7 @@ class MainWindow(QMainWindow):
         heading = QLabel("DUBBER • Průvodce dabingem")
         heading.setStyleSheet("font-size: 24px; font-weight: bold; padding: 12px;")
         lay.addWidget(heading)
-        intro = QLabel("1. Projekt a hlas  →  2. Příprava zakázky  →  3. Kaggle  →  4. Hotové video")
+        intro = QLabel("1. Projekt a hlas  →  2. Překlad  →  3. Kontrola scénáře  →  4. Kaggle  →  5. Video")
         intro.setWordWrap(True)
         lay.addWidget(intro)
         self.guide_project_btn = QPushButton("1. Otevřít projektovou složku…")
@@ -930,9 +927,18 @@ class MainWindow(QMainWindow):
         self.guide_clip_btn.clicked.connect(self._guide_voice_clip)
         form.addRow("", self.guide_clip_btn)
         lay.addLayout(form)
-        self.guide_prepare_btn = QPushButton("2. Připravit český scénář a Kaggle zakázku")
+        self.guide_prepare_btn = QPushButton("2. Připravit český scénář")
         self.guide_prepare_btn.clicked.connect(self._guide_prepare)
         lay.addWidget(self.guide_prepare_btn)
+        self.guide_review_btn = QPushButton("3. Zkontrolovat a upravit český scénář")
+        self.guide_review_btn.clicked.connect(self._guide_open_review)
+        lay.addWidget(self.guide_review_btn)
+        self.guide_approve_btn = QPushButton("4. Potvrdit scénář a exportovat Kaggle zakázku")
+        self.guide_approve_btn.clicked.connect(self._guide_approve_and_export)
+        lay.addWidget(self.guide_approve_btn)
+        self.guide_review_status = QLabel("Scénář ještě nebyl potvrzen.")
+        self.guide_review_status.setWordWrap(True)
+        lay.addWidget(self.guide_review_status)
         self.guide_wait = QLabel("Nahrajte pouze dub_job.dubjob do stálého soukromého datasetu, obnovte jeho verzi a spusťte notebook. Soubor .local.json zůstává na PC.")
         self.guide_wait.setWordWrap(True)
         lay.addWidget(self.guide_wait)
@@ -942,10 +948,10 @@ class MainWindow(QMainWindow):
         self.guide_folder_btn.clicked.connect(self._guide_open_output)
         lay.addWidget(self.guide_kaggle_btn)
         lay.addWidget(self.guide_folder_btn)
-        self.guide_import_btn = QPushButton("3. Načíst výsledek z Kaggle a dokončit")
+        self.guide_import_btn = QPushButton("5. Načíst výsledek z Kaggle a dokončit")
         self.guide_import_btn.clicked.connect(self._guide_import)
         lay.addWidget(self.guide_import_btn)
-        self.guide_finish_btn = QPushButton("4. Dokončit pouze z cache")
+        self.guide_finish_btn = QPushButton("6. Dokončit pouze z cache")
         self.guide_finish_btn.clicked.connect(self._guide_finish)
         lay.addWidget(self.guide_finish_btn)
         self.guide_reading_status = QLabel("Čtenářské titulky: nepřipraveny")
