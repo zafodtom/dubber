@@ -805,17 +805,27 @@ class MainWindow(QMainWindow):
             "Lokální intonace", "XTTS profil", "Stav",
         ])
         hdr = self.table.horizontalHeader()
-        hdr.setSectionResizeMode(QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(4, QHeaderView.Stretch)
-        hdr.setSectionResizeMode(5, QHeaderView.Stretch)
-        hdr.setSectionResizeMode(7, QHeaderView.Stretch)
+        # Explicit widths + interactive sections allow each column to be
+        # resized independently. Never force columns to occupy the viewport:
+        # wide scripts need horizontal scrolling, not ellipsized text.
+        hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        hdr.setStretchLastSection(False)
+        for column, width in enumerate((56, 116, 116, 82, 420, 160, 155, 190)):
+            self.table.setColumnWidth(column, width)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         script_lay.addWidget(self.table, 1)
         script_lay.addWidget(QLabel("Anglický originál vybrané repliky (pouze pro čtení)"))
         self.scenario_source = QPlainTextEdit()
         self.scenario_source.setReadOnly(True)
-        self.scenario_source.setMaximumHeight(90)
-        self.scenario_source.setPlaceholderText("Vyberte repliku; český text upravujte přímo v tabulce.")
+        self.scenario_source.setFixedHeight(64)
+        self.scenario_source.setPlaceholderText("Vyberte repliku ze seznamu.")
         script_lay.addWidget(self.scenario_source)
+        script_lay.addWidget(QLabel("Český text vybrané repliky – zde upravujte text pro dabing a Kaggle"))
+        self.scenario_czech = QPlainTextEdit()
+        self.scenario_czech.setFixedHeight(100)
+        self.scenario_czech.setPlaceholderText("Vyberte repliku a upravte český překlad…")
+        self.scenario_czech.textChanged.connect(self._scenario_czech_edited)
+        script_lay.addWidget(self.scenario_czech)
         self.table.currentCellChanged.connect(self._scenario_selection_changed)
 
         row_actions = QHBoxLayout()
@@ -1113,10 +1123,30 @@ class MainWindow(QMainWindow):
         )
 
     def _scenario_selection_changed(self, row, column, previous_row, previous_column):
-        if hasattr(self, "scenario_source"):
-            value = (self.segments[row].get("source_text", "")
-                     if 0 <= row < len(self.segments) else "")
-            self.scenario_source.setPlainText(value)
+        if not hasattr(self, "scenario_source"):
+            return
+        selected = 0 <= row < len(self.segments)
+        original = self.segments[row].get("source_text", "") if selected else ""
+        item = self.table.item(row, 4) if selected else None
+        czech = item.text() if item is not None else ""
+        self.scenario_source.setPlainText(original)
+        self.scenario_czech.blockSignals(True)
+        self.scenario_czech.setPlainText(czech)
+        self.scenario_czech.setEnabled(selected)
+        self.scenario_czech.blockSignals(False)
+
+    def _scenario_czech_edited(self):
+        if getattr(self, "_filling_scenario_table", False):
+            return
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self.segments):
+            return
+        item = self.table.item(row, 4)
+        if item is None:
+            return
+        new_text = self.scenario_czech.toPlainText()
+        if item.text() != new_text:
+            item.setText(new_text)  # triggers the existing checkpoint/autosave logic
 
     def _guide_draft_changed(self):
         self._guide_review_digest = ""
@@ -1137,6 +1167,11 @@ class MainWindow(QMainWindow):
         if 0 <= item.row() < len(self.segments):
             if item.column() == 4:
                 self.segments[item.row()]["locked_text"] = False
+                if self.table.currentRow() == item.row() and hasattr(self, "scenario_czech"):
+                    if self.scenario_czech.toPlainText() != item.text():
+                        self.scenario_czech.blockSignals(True)
+                        self.scenario_czech.setPlainText(item.text())
+                        self.scenario_czech.blockSignals(False)
             self._guide_draft_changed()
 
     def _guide_open_review(self):
