@@ -31,6 +31,7 @@ from . import __version__
 from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
 from .review import ISSUE_TYPES, load_review, save_review, review_path
+from .voice_matching import match_project_voice
 from .project_layout import discover_project, find_rendered_video, find_rendered_project
 from .guided_project import save_checkpoint, load_checkpoint, mark_checkpoint_digest, prepare_reading, publish_outputs, input_identity, scenario_digest, READING, ORIGINAL
 from .voice_clip import VoiceClipDialog, extract_voice_clip
@@ -2070,6 +2071,7 @@ class MainWindow(QMainWindow):
 
     def _restore_project_contents(self, project):
         """Restore the saved Czech scenario AND the matching finished MP4."""
+        project_has_saved_profile = False
         self._guide_review_digest = ""
         self._guide_exported_digest = ""
         self._guide_rendered_digest = ""
@@ -2101,6 +2103,7 @@ class MainWindow(QMainWindow):
                 self._imported_scenario = True
                 profile = state.get("profile") or state.get("xtts_default_profile")
                 if profile:
+                    project_has_saved_profile = True
                     index = self.xtts_profile.findText(profile)
                     if index >= 0:
                         self.xtts_profile.setCurrentIndex(index)
@@ -2157,6 +2160,26 @@ class MainWindow(QMainWindow):
         else:
             self._review_clear_video()
             self.guide_status.setText("Vyberte jednoznačné vstupní video projektu.")
+        if not project_has_saved_profile:
+            self._auto_select_project_voice(project.root)
+
+    def _auto_select_project_voice(self, project_root):
+        """Pick only a unique filename match, never override a saved project voice."""
+        profiles = self.profile_store.available()
+        usable = [
+            name for name, profile in profiles.items()
+            if profile.reference_wav and Path(profile.reference_wav).is_file()
+            and not profile.builtin_speaker
+        ]
+        name = match_project_voice(project_root, usable)
+        if name is None:
+            self._log("Výchozí hlas: projekt nemá jednoznačnou shodu s hlasovým profilem; ponechávám ruční volbu.")
+            return
+        index = self.xtts_profile.findText(name)
+        if index < 0:
+            return
+        self.xtts_profile.setCurrentIndex(index)
+        self._log(f"Výchozí hlas: automaticky vybrán profil '{name}' podle názvu projektu.")
 
     def _review_clear_video(self):
         if not self._review_flush_note():
