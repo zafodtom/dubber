@@ -38,7 +38,7 @@ from .models import DubbingSegment
 from .openai_service import OpenAIService
 from .subtitles import (
     build_descript_vtt_segments, build_exact_czech_segments, build_groups,
-    parse_descript_vtt, parse_srt, read_transcript, write_srt,
+    parse_descript_vtt, parse_descript_srt, parse_srt, read_transcript, write_srt,
 )
 from .tts_cache import TTSCache
 from .tts_provider import GenerationCancelled, TTSTake, TTSProviderError
@@ -118,7 +118,7 @@ class DubberPipeline:
                 "časovaných částí textu; VTT má přednost před EN SRT."
             )
         else:
-            en = parse_srt(en_srt) if en_srt else []
+            en = parse_descript_srt(en_srt) if en_srt else []
         cz = parse_srt(cz_srt) if cz_srt else []
 
         if cz:
@@ -145,6 +145,10 @@ class DubberPipeline:
             else:
                 segments = build_groups(en)
                 self.log("Používám seskupování EN SRT/VTT podle časů a vět.")
+            speakers = sorted({seg.speaker for seg in segments if seg.speaker})
+            if speakers:
+                self.log("Descript: nalezeni mluvčí: " + ", ".join(speakers) +
+                         ". Hlasové profily přiřaďte ve scénáři před exportem.")
             self.log(
                 "České SRT není zadáno – z anglického podkladu vytvářím český překlad."
             )
