@@ -226,3 +226,50 @@ def test_installed_updater_preserves_open_scenario_before_launch(tmp_path, monke
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+
+def test_updater_offers_install_after_verified_download_even_if_finished_first(tmp_path, monkeypatch):
+    import dubber.gui as gui
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._update_thread = None
+    window._update_download_active = True
+    install_offers = []
+    scheduled = []
+    monkeypatch.setattr(window, "_install_downloaded_update", lambda: install_offers.append(True))
+    monkeypatch.setattr(gui.QTimer, "singleShot", lambda delay, callback: scheduled.append(callback))
+    path = str(tmp_path / "DUBBER_Setup_0.3.6-dev.45.exe")
+    window._update_downloaded(path)
+    assert window._downloaded_update == path
+    assert len(scheduled) == 1
+    scheduled[0]()
+    assert install_offers == [True]
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
+
+
+def test_updater_reports_download_error_even_if_automatic_check_silent(tmp_path, monkeypatch):
+    import dubber.gui as gui
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window._update_download_active = True
+    window._update_silent = True
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+    window._update_error("Network failure")
+    assert warnings and "Network failure" in warnings[0]
+    assert window.status.text() == "Aktualizace selhala."
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
