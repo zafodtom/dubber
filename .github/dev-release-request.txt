@@ -1,0 +1,1 @@
+Dubber PR #11 final validation: Wizard first, Progress visible, inline Czech correction, notes in Output, selective Kaggle and cache recovery, legacy corrections persisted, history of published final media.
