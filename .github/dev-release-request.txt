@@ -1,0 +1,1 @@
+Dubber UX preview: review Czech translations before Kaggle, original English text, edit/confirm script and autosave drafts. Source PR #8 based on PR #7.
