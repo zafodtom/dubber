@@ -1717,13 +1717,17 @@ class MainWindow(QMainWindow):
     def _guide_draft_changed(self):
         self._guide_review_digest = ""
         self._guide_review_status_update()
-        if not self._guide_ready or not self._guide_input_snapshot:
-            return
         try:
             p = self._params()
-            if input_identity(p) == self._guide_input_snapshot:
+            if self._guide_ready and self._guide_input_snapshot and input_identity(p) == self._guide_input_snapshot:
                 save_checkpoint(p, self._table_to_segments(), reviewed=False)
                 self._log("Kontrola scénáře: upravené texty automaticky uloženy do projektu.")
+            elif self.video.text() and self.output.text() and self.segments:
+                # Older non-guided projects still need durable inline edits.
+                draft = Path(self.output.text()) / "corrected_scenario.json"
+                draft.parent.mkdir(parents=True, exist_ok=True)
+                write_scenario(draft, self.video.text(), self._table_to_segments())
+                self._log(f"Kontrola scénáře: opravy staršího projektu uloženy: {draft}")
         except (OSError, ValueError, KeyError) as exc:
             self._log(f"Kontrola scénáře: automatické uložení se nezdařilo: {exc}")
 
@@ -1955,7 +1959,9 @@ class MainWindow(QMainWindow):
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 self._log(f"Checkpoint projektu nelze obnovit: {exc}")
             if state is None:
-                saved = find_rendered_project(project.output_dir, project.files["video"])
+                draft = project.output_dir / "corrected_scenario.json"
+                saved = (draft if draft.is_file() else
+                         find_rendered_project(project.output_dir, project.files["video"]))
                 if saved is not None:
                     try:
                         candidate = read_scenario(saved)
