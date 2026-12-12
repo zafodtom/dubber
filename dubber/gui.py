@@ -796,6 +796,13 @@ class MainWindow(QMainWindow):
         hdr.setSectionResizeMode(5, QHeaderView.Stretch)
         hdr.setSectionResizeMode(7, QHeaderView.Stretch)
         script_lay.addWidget(self.table, 1)
+        script_lay.addWidget(QLabel("Anglický originál vybrané repliky (pouze pro čtení)"))
+        self.scenario_source = QPlainTextEdit()
+        self.scenario_source.setReadOnly(True)
+        self.scenario_source.setMaximumHeight(90)
+        self.scenario_source.setPlaceholderText("Vyberte repliku; český text upravujte přímo v tabulce.")
+        script_lay.addWidget(self.scenario_source)
+        self.table.currentCellChanged.connect(self._scenario_selection_changed)
 
         row_actions = QHBoxLayout()
         self.regen_btn = QPushButton("Regenerovat vybranou repliku")
@@ -1090,6 +1097,12 @@ class MainWindow(QMainWindow):
             "Scénář potvrzen – připraven k exportu." if approved else
             "Scénář čeká na kontrolu a potvrzení (nebo byl změněn)."
         )
+
+    def _scenario_selection_changed(self, row, column, previous_row, previous_column):
+        if hasattr(self, "scenario_source"):
+            value = (self.segments[row].get("source_text", "")
+                     if 0 <= row < len(self.segments) else "")
+            self.scenario_source.setPlainText(value)
 
     def _on_scenario_item_changed(self, item):
         if getattr(self, "_filling_scenario_table", False) or item.column() not in (4, 5):
@@ -1829,6 +1842,7 @@ class MainWindow(QMainWindow):
             self.table.setItem(row, 7, status_item)
         self.table.blockSignals(False)
         self._filling_scenario_table = False
+        self._scenario_selection_changed(self.table.currentRow(), 0, -1, -1)
         self._guide_review_status_update()
 
     def _save_scenario(self) -> None:
