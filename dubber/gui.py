@@ -356,6 +356,7 @@ class MainWindow(QMainWindow):
         self._xtts_error_active = False
         self._guided_action = None
         self._advanced_mode = False
+        self._wizard_busy = False
         self._guide_ready = False
         self._guide_export_after_prepare = False
         self._guide_input_snapshot = None
@@ -1458,7 +1459,7 @@ class MainWindow(QMainWindow):
             "video": "Pokračovat – zkontrolovat hotové video →",
         }
         self.wizard_next_btn.setText(labels[stage])
-        self.wizard_next_btn.setEnabled(self.thread is None and not self.queue_active)
+        self.wizard_next_btn.setEnabled(not self._wizard_busy and self.thread is None and not self.queue_active)
         if hasattr(self, "guide_kaggle_btn"):
             cloud_step = stage == "import"
             for item in (self.guide_kaggle_btn, self.guide_folder_btn, self.guide_wait):
@@ -2884,6 +2885,7 @@ class MainWindow(QMainWindow):
                     self.progress.setValue(0)
 
     def _set_busy(self, busy: bool) -> None:
+        self._wizard_busy = busy
         for w in (
             self.prepare_btn, self.render_btn, self.rebuild_btn, self.repair_btn, self.full_btn, self.regen_btn,
             self.cloud_export_btn, self.cloud_import_btn, self.project_open_btn,
