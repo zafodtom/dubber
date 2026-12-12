@@ -1143,6 +1143,18 @@ class MainWindow(QMainWindow):
         self.review_clock.setText(
             f"{self._review_time(position)} / {self._review_time(self.review_player.duration())}"
         )
+        # While playing, follow the spoken segment. Do not seek backwards to
+        # its start when updating the selector from the playback clock.
+        if self.review_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            seconds = position / 1000.0
+            for index, seg in enumerate(self.segments):
+                if float(seg["start"]) <= seconds < float(seg["end"]):
+                    if index != self.review_segment.currentIndex():
+                        self.review_segment.blockSignals(True)
+                        self.review_segment.setCurrentIndex(index)
+                        self.review_segment.blockSignals(False)
+                        self._review_segment_changed(index, seek=False)
+                    break
 
     def _review_duration_changed(self, duration):
         self.review_seek.setRange(0, max(0, duration))
@@ -1167,15 +1179,62 @@ class MainWindow(QMainWindow):
         if track is not None:
             self.review_player.setActiveAudioTrack(int(track))
 
-    def _review_segment_changed(self, index):
-        if self._review_video_path and index >= 0:
+    def _review_segment_changed(self, index, seek=True):
+        if not self._review_flush_note():
+            return
+        if seek and self._review_video_path and index >= 0:
             self._review_seek_to_selected()
         sid = self.review_segment.itemData(index) if index >= 0 else None
         note = self._review_notes.get(str(sid), {}) if sid is not None else {}
+        self._review_note_id = str(sid) if sid is not None else None
         kind = self.review_type.findData(note.get("type", "pronunciation"))
+        self.review_type.blockSignals(True)
+        self.review_note.blockSignals(True)
         self.review_type.setCurrentIndex(max(0, kind))
         self.review_note.setPlainText(note.get("note", ""))
+        self.review_note.blockSignals(False)
+        self.review_type.blockSignals(False)
+        self._review_note_dirty = False
         self._review_set_enabled()
+
+    def _review_note_edited(self, *_):
+        if not self._review_video_path or self._review_note_id is None:
+            return
+        self._review_note_dirty = True
+        self.review_status.setText("Poznámka změněna – automaticky ukládám…")
+        self._review_note_timer.start()
+
+    def _review_flush_note(self):
+        if not self._review_note_dirty:
+            return True
+        self._review_note_timer.stop()
+        sid = self._review_note_id
+        if sid is None or not self._review_video_path:
+            return False
+        notes = dict(self._review_notes)
+        notes[sid] = {
+            "type": self.review_type.currentData(),
+            "note": self.review_note.toPlainText().strip(),
+            "position_ms": self.review_player.position(),
+        }
+        try:
+            path = save_review(self._review_video_path, notes)
+        except (OSError, ValueError) as exc:
+            self.review_status.setText(f"POZOR – poznámka není uložená: {exc}")
+            return False
+        self._review_notes = load_review(self._review_video_path)
+        self._review_note_dirty = False
+        self._review_refresh_issues()
+        self.review_status.setText(
+            f"Uloženo: replika {sid} • {len(notes)} označených • {path.name}"
+        )
+        return True
+
+    def _review_show_saved_folder(self):
+        if self._review_video_path:
+            path = review_path(self._review_video_path)
+            if path.parent.is_dir():
+                os.startfile(str(path.parent))
 
     def _review_select_current(self):
         milliseconds = self.review_player.position()
@@ -1218,10 +1277,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, f"Poznámku nelze uložit: {exc}")
             return
         self._review_notes = load_review(self._review_video_path)
+        self._review_note_id = str(sid)
+        self._review_note_dirty = False
+        self._review_note_timer.stop()
         self._review_refresh_issues()
-        self.review_status.setText(f"Chyba repliky {sid} uložena do {path.name}.")
+        self.review_status.setText(f"Uloženo: replika {sid} • {path}")
 
     def _review_remove_issue(self):
+        self._review_note_dirty = False
+        self._review_note_timer.stop()
         sid = self.review_segment.currentData()
         if not self._review_video_path or sid is None or str(sid) not in self._review_notes:
             return
@@ -1233,8 +1297,11 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, f"Poznámku nelze odstranit: {exc}")
             return
         self._review_notes = notes
+        self._review_note_dirty = False
+        self._review_note_timer.stop()
         self._review_refresh_issues()
         self._review_segment_changed(self.review_segment.currentIndex())
+        self.review_status.setText(f"Označení odebráno. Uloženo do {review_path(self._review_video_path)}")
 
     def _review_refresh_issues(self):
         self.review_issues.setRowCount(len(self._review_notes))
@@ -2676,6 +2743,10 @@ class MainWindow(QMainWindow):
         self.status.setText(first[:180])
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if not self._review_flush_note():
+            QMessageBox.warning(self, APP_NAME, "Poznámky k videu se nepodařilo uložit. Aplikaci ponechávám otevřenou.")
+            event.ignore()
+            return
         if self._update_thread is not None:
             QMessageBox.information(self, APP_NAME, "Probíhá kontrola nebo stahování aktualizace.")
             event.ignore()
