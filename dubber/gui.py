@@ -1421,30 +1421,6 @@ class MainWindow(QMainWindow):
         if not folder or not self._apply_project_folder(folder):
             return
         self.tabs.setCurrentWidget(self.guide_tab)
-        self._guide_ready = False
-        self._guide_input_snapshot = None
-        self._guide_review_digest = ""
-        self._guide_review_status_update()
-        try:
-            state = load_checkpoint(self._params())
-            if state:
-                self._fill_table(state["segments"])
-                idx = self.xtts_profile.findText(state.get("profile", ""))
-                if idx >= 0:
-                    self.xtts_profile.setCurrentIndex(idx)
-                self._imported_scenario = True
-                self._guide_ready = True
-                self._guide_reading_ready = all((Path(self.output.text()) / name).is_file() for name in (READING, ORIGINAL))
-                self.guide_reading_status.setText("Čtenářské titulky: " + ("hotovo" if self._guide_reading_ready else "nepřipraveny"))
-                self._guide_input_snapshot = state["inputs"]
-                self._guide_review_digest = state.get("reviewed_digest", "")
-                self._guide_review_status_update()
-                self.guide_status.setText("Scénář obnoven. Ověřte jeho potvrzení před exportem do Kaggle.")
-            else:
-                self.guide_status.setText("Nový projekt – vyberte hlas a připravte zakázku.")
-        except Exception as exc:
-            self._log(f"Obnovení projektu: {exc}")
-            self.guide_status.setText("Scénář nelze obnovit; připravte jej znovu.")
         self._refresh_guide()
 
     def _guide_open_output(self):
@@ -1723,6 +1699,9 @@ class MainWindow(QMainWindow):
             self._apply_project_folder(folder)
 
     def _apply_project_folder(self, folder: str) -> bool:
+        if not self._review_flush_note():
+            QMessageBox.warning(self, APP_NAME, "Před změnou projektu nelze uložit poznámky k videu.")
+            return False
         try:
             project = discover_project(folder)
             if self.segments and QMessageBox.question(
@@ -1751,7 +1730,89 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, "Více možných podkladů; vyberte ručně:\n" + details)
         if "video" not in project.files and "video" not in project.ambiguous:
             QMessageBox.warning(self, APP_NAME, "Ve složce Input nebylo nalezeno video.")
-        self.tabs.setCurrentIndex(0)
+        self._restore_project_contents(project)
+        self.tabs.setCurrentWidget(self.guide_tab)
+        return True
+
+    def _restore_project_contents(self, project):
+        """Restore the saved Czech scenario AND the matching finished MP4."""
+        self._guide_review_digest = ""
+        self._guide_ready = False
+        self._guide_input_snapshot = None
+        state = None
+        if "video" in project.files:
+            try:
+                state = load_checkpoint(self._params())
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self._log(f"Checkpoint projektu nelze obnovit: {exc}")
+            if state is None:
+                saved = find_rendered_project(project.output_dir, project.files["video"])
+                if saved is not None:
+                    try:
+                        candidate = read_scenario(saved)
+                        if Path(candidate["video"]).resolve() == project.files["video"].resolve():
+                            state = candidate
+                        else:
+                            self._log(f"Jiné vstupní video v uloženém scénáři: {saved.name}")
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        self._log(f"Nelze otevřít projektový scénář {saved}: {exc}")
+            if state:
+                self._fill_table(state["segments"])
+                self._imported_scenario = True
+                profile = state.get("profile") or state.get("xtts_default_profile")
+                if profile:
+                    index = self.xtts_profile.findText(profile)
+                    if index >= 0:
+                        self.xtts_profile.setCurrentIndex(index)
+                provider = state.get("provider") or state.get("tts_provider")
+                if provider:
+                    index = self.tts_provider.findData(provider)
+                    if index >= 0:
+                        self.tts_provider.setCurrentIndex(index)
+                if "inputs" in state:
+                    self._guide_ready = True
+                    self._guide_input_snapshot = state["inputs"]
+                    self._guide_review_digest = state.get("reviewed_digest", "")
+                    self._guide_reading_ready = all(
+                        (project.output_dir / name).is_file() for name in (READING, ORIGINAL)
+                    )
+                    self.guide_reading_status.setText(
+                        "Čtenářské titulky: " + ("hotovo" if self._guide_reading_ready else "nepřipraveny")
+                    )
+                self._guide_review_status_update()
+                self._log(f"Projekt: obnoveno {len(self.segments)} českých replik.")
+            else:
+                self._log("Projekt: uložený scénář nebyl nalezen; je možné připravit nový.")
+            rendered = find_rendered_video(project.root, project.files["video"])
+            if rendered is not None:
+                self._review_open_video(str(rendered))
+                self._log(f"Projekt: hotové video načteno: {rendered}")
+            else:
+                self._review_clear_video()
+            self.guide_status.setText(
+                f"Projekt otevřen: {len(self.segments)} replik; "
+                + ("hotové video načteno." if rendered is not None else "hotové video zatím nenalezeno.")
+            )
+        else:
+            self._review_clear_video()
+            self.guide_status.setText("Vyberte jednoznačné vstupní video projektu.")
+
+    def _review_clear_video(self):
+        if not self._review_flush_note():
+            return False
+        self.review_player.stop()
+        self.review_player.setSource(QUrl())
+        self._review_video_path = ""
+        self._review_notes = {}
+        self._review_note_id = None
+        self._review_note_dirty = False
+        self.review_filename.setText("Žádné video")
+        self.review_saved_path.setText("Soubor poznámek: žádný")
+        self.review_note.blockSignals(True)
+        self.review_note.clear()
+        self.review_note.blockSignals(False)
+        self._review_refresh_issues()
+        self._review_set_enabled()
         return True
 
     def _load_settings(self) -> None:
@@ -2340,6 +2401,18 @@ class MainWindow(QMainWindow):
         self.adapt_czech_timing.setChecked(False)
         self._fill_table(data["segments"])
         self._imported_scenario = True
+        # A saved project can be opened directly, without navigating through
+        # the guide. Locate its associated output using the original input.
+        project_output = Path(filename).parent
+        if project_output.name.casefold() == "output":
+            self.output.setText(str(project_output))
+            rendered = find_rendered_video(project_output.parent, data["video"])
+        else:
+            rendered = find_rendered_video(project_output, data["video"])
+        if rendered is not None:
+            self._review_open_video(str(rendered))
+        else:
+            self._review_clear_video()
         self.tabs.setCurrentIndex(1)
         self._log(
             f"Český scénář/projekt načten: {len(self.segments)} replik. "
