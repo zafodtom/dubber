@@ -1,0 +1,1 @@
+Dubber PR #11 final acceptance: wizard first, visible Progress, Output review JSON, direct edited Czech texts, pronunciation seed fixes, partial Kaggle/cache, history, legacy project recovery, documentation and tests.
