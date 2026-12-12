@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from dubber.subtitles import build_descript_vtt_segments, build_exact_czech_segments, build_groups, parse_descript_vtt, parse_srt
+from dubber.subtitles import build_descript_vtt_segments, build_exact_czech_segments, build_groups, parse_descript_vtt, parse_descript_srt, parse_srt
 
 
 def test_parse_and_group_fragments(tmp_path: Path) -> None:
@@ -151,3 +151,19 @@ def test_descript_speaker_markers_preserve_word_level_timing(tmp_path):
     assert chunks[0].start == 1
     assert chunks[0].end == 2
     assert build_descript_vtt_segments(cues, chunks)[-1].speaker == "daughter"
+
+
+def test_descript_srt_split_prevents_merging_two_voices(tmp_path):
+    file = tmp_path / "descript.en.srt"
+    file.write_text(
+        "1\n00:00:01,000 --> 00:00:03,000\nmom: Hello there.\n\n"
+        "2\n00:00:03,100 --> 00:00:05,000\nWhere are you?\n\n"
+        "3\n00:00:05,200 --> 00:00:06,000\ndaughter: Hi, Mom.\n",
+        encoding="utf-8"
+    )
+    cues = parse_descript_srt(file)
+    assert [c.speaker for c in cues] == ["mom", "mom", "daughter"]
+    groups = build_groups(cues)
+    assert [g.speaker for g in groups] == ["mom", "daughter"]
+    assert groups[0].source_text == "Hello there. Where are you?"
+    assert groups[1].source_text == "Hi, Mom."
