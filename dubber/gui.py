@@ -366,6 +366,7 @@ class MainWindow(QMainWindow):
         self._guide_exported_digest = ""
         self._guide_rendered_digest = ""
         self._review_video_path = ""
+        self._publish_launch_pending = False
         self._review_notes = {}
         self._review_note_id = None
         self._review_note_dirty = False
@@ -1146,6 +1147,7 @@ class MainWindow(QMainWindow):
         if not self._review_flush_note():
             return False
         self.review_player.stop()
+        self.review_player.setVideoOutput(self.review_video_widget)
         self._review_video_path = str(video.resolve())
         self._review_notes = issues
         self._review_note_id = None
@@ -1890,7 +1892,29 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, APP_NAME, str(exc))
 
+    def _release_video_for_publish(self) -> bool:
+        """Release FFmpeg/Qt media handles before replacing the published MP4.
+
+        Merely pausing is insufficient on Windows: an open QMediaPlayer source
+        can prevent os.replace() even when playback is stopped.
+        """
+        if not self._review_flush_note():
+            QMessageBox.warning(self, APP_NAME,
+                "Nelze uložit poznámky. Původní video zůstává otevřené.")
+            return False
+        self.review_player.stop()
+        self.review_player.setSource(QUrl())
+        self.review_player.setVideoOutput(None)
+        self._log("Publikování: přehrávač uvolnil původní MP4 před sestavením.")
+        return True
+
+    def _start_guided_rebuild_after_release(self, params, rows):
+        self._publish_launch_pending = False
+        self._start_worker("rebuild", params, segments=rows)
+
     def _guide_finish(self):
+        if self._publish_launch_pending or (self.thread and self.thread.isRunning()):
+            return
         try:
             p = self._guide_params()
             if not self.segments or not self._guide_ready or self._guide_input_snapshot != input_identity(p):
@@ -1908,8 +1932,16 @@ class MainWindow(QMainWindow):
             save_checkpoint(p, self._table_to_segments(),
                             reviewed=bool(self._guide_review_digest and
                                           scenario_digest(self._table_to_segments()) == self._guide_review_digest))
+            rows = self._table_to_segments()
+            if not self._release_video_for_publish():
+                return
             self._guided_action = "finish"
-            self._start_worker("rebuild", p, segments=self._table_to_segments())
+            # Allow Qt's asynchronous FFmpeg backend to close the file handle
+            # before the worker tries os.replace() on Windows.
+            self._publish_launch_pending = True
+            self._wizard_busy = True
+            self.wizard_next_btn.setEnabled(False)
+            QTimer.singleShot(350, lambda: self._start_guided_rebuild_after_release(p, rows))
         except Exception as exc:
             QMessageBox.warning(self, APP_NAME, str(exc))
 
