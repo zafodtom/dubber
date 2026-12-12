@@ -1,0 +1,1 @@
+Dubber preview PR #11: Wizard first, Progress always visible, inline Czech correction in video, project Output review notes, resume complete video, partial regeneration and history.
