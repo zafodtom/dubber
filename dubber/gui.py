@@ -32,7 +32,7 @@ from .models import DubbingSegment, seconds_to_ts
 from .scenario import read_scenario, write_scenario
 from .review import ISSUE_TYPES, load_review, save_review, review_path
 from .project_layout import discover_project, find_rendered_video, find_rendered_project
-from .guided_project import save_checkpoint, load_checkpoint, prepare_reading, publish_outputs, input_identity, scenario_digest, READING, ORIGINAL
+from .guided_project import save_checkpoint, load_checkpoint, mark_checkpoint_digest, prepare_reading, publish_outputs, input_identity, scenario_digest, READING, ORIGINAL
 from .voice_clip import VoiceClipDialog, extract_voice_clip
 from .updater import check_update, download_update
 from .pipeline import DubberPipeline
@@ -363,6 +363,8 @@ class MainWindow(QMainWindow):
         self._guide_reading_ready = False
         self._guide_cloud_ready = False
         self._guide_review_digest = ""
+        self._guide_exported_digest = ""
+        self._guide_rendered_digest = ""
         self._review_video_path = ""
         self._review_notes = {}
         self._review_note_id = None
@@ -957,6 +959,19 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.status)
         self._build_guide()
         self._build_review()
+        # One primary navigation: Wizard, Scenario, Video, Progress.
+        # Technical inputs and batch queue remain accessible in Advanced.
+        self.input_tab = input_tab
+        self.tabs.clear()
+        for widget, title in (
+            (self.guide_tab, "Průvodce"),
+            (self.script_tab, "Český scénář"),
+            (self.review_tab, "Kontrola videa"),
+            (self.log_tab, "Průběh"),
+            (self.input_tab, "Pokročilé nastavení"),
+            (self.queue_tab, "Fronta"),
+        ):
+            self.tabs.addTab(widget, title)
         self.tabs.currentChanged.connect(lambda _: self._guide_visibility())
         self._guide_visibility()
         # The wizard is the entry point; advanced tabs are opt-in.
@@ -1334,7 +1349,7 @@ class MainWindow(QMainWindow):
         idx = self.review_segment.currentIndex()
         if idx < 0 or idx >= len(self.segments):
             return
-        self.tabs.setCurrentIndex(1)
+        self.tabs.setCurrentWidget(self.script_tab)
         self.table.setCurrentCell(idx, 4)
         self.scenario_czech.setFocus()
 
@@ -1417,8 +1432,8 @@ class MainWindow(QMainWindow):
                        self.guide_finish_btn):
             widget.hide()  # actions are routed through the single Continue button
         # Hide background utilities unless the user explicitly opens them.
-        for index in (0, 2, 3):
-            self.tabs.setTabVisible(index, self._advanced_mode)
+        for widget in (self.input_tab, self.queue_tab):
+            self.tabs.setTabVisible(self.tabs.indexOf(widget), self._advanced_mode)
         if hasattr(self, "scenario_advanced_actions"):
             self.scenario_advanced_actions.setVisible(self._advanced_mode)
         self._wizard_refresh()
@@ -1427,7 +1442,7 @@ class MainWindow(QMainWindow):
         self._advanced_mode = not self._advanced_mode
         self._guide_visibility()
         if self._advanced_mode:
-            self.tabs.setCurrentIndex(0)
+            self.tabs.setCurrentWidget(self.input_tab)
         else:
             self.tabs.setCurrentWidget(self.guide_tab)
 
@@ -2615,7 +2630,7 @@ class MainWindow(QMainWindow):
             self.progress.setRange(0, 100)
             self.progress.setValue(0)
         self._set_busy(True)
-        self.tabs.setCurrentIndex(2)
+        self.tabs.setCurrentWidget(self.log_tab)
         self.thread = QThread(self)
         self.worker = Worker(mode, self._params())
         self.worker.moveToThread(self.thread)
