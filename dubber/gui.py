@@ -427,15 +427,27 @@ class MainWindow(QMainWindow):
             return
         path = self._downloaded_update
         self._downloaded_update = None
-        if self.thread is not None or self.queue_active or self.segments or not getattr(sys, "frozen", False):
+        if self.thread is not None or self.queue_active or not getattr(sys, "frozen", False):
             QMessageBox.information(self, APP_NAME,
-                "Instalátor je připraven. Kvůli otevřenému projektu nebo vývojovému režimu jej spusťte ručně po ukončení aplikace:\n" + path)
+                "Instalátor je ověřen, ale běží zpracování nebo aplikace není instalovaná. "
+                "Po jeho dokončení spusťte instalační soubor:\n" + path)
             return
-        if QMessageBox.question(self, APP_NAME, "Instalátor ověřen. Ukončit DUBBER a spustit aktualizaci?") != QMessageBox.StandardButton.Yes:
+        prompt = "Instalátor je ověřen. Ukončit DUBBER a spustit aktualizaci?"
+        if self.segments:
+            prompt += ("\n\nOtevřený scénář bude před aktualizací automaticky zálohován "
+                       "do uživatelské složky Dubber. Rozpracované zpracování se nespouští.")
+        if QMessageBox.question(self, APP_NAME, prompt) != QMessageBox.StandardButton.Yes:
             self._log("Stažený instalátor: " + path)
             return
         try:
             self._save_settings()
+            if self.segments:
+                recovery = settings_path().parent / (
+                    "update-recovery-" + datetime.now().strftime("%Y%m%d-%H%M%S")
+                    + "-" + uuid.uuid4().hex[:6] + ".json"
+                )
+                write_scenario(recovery, self.video.text(), self._table_to_segments())
+                self._log(f"Záloha scénáře před aktualizací: {recovery}")
             subprocess.Popen([path], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self.close()
         except Exception as exc:
