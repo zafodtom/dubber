@@ -264,3 +264,62 @@ def test_prepare_multispeaker_descript_keeps_speaker_identity_after_translation(
     assert segments[0].source_text == "Hello daughter."
     assert segments[2].source_text == "Hello mom."
     assert [s.czech_text for s in segments] == ["Překlad 0.", "Překlad 1.", "Překlad 2."]
+
+
+def test_czech_srt_is_translation_only_when_vtt_exists(tmp_path):
+    cz = tmp_path / "old.cs.srt"
+    # Deliberately wrong subtitle times: only text/order may be reused.
+    cz.write_text(
+        "1\n00:01:01,000 --> 00:01:10,000\nPrvní česká věta.\n\n"
+        "2\n00:02:00,000 --> 00:02:05,000\nDruhá česká věta pro překlad.\n",
+        encoding="utf-8"
+    )
+    vtt = tmp_path / "accurate.en.vtt"
+    vtt.write_text(
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:03.000\nmom: First sentence.\n\n"
+        "00:00:03.200 --> 00:00:05.000\ndaughter: Second sentence here.\n",
+        encoding="utf-8"
+    )
+    pipe = DubberPipeline(api_key="", text_model="offline")
+    segments, _ = pipe.prepare(
+        en_srt="", cz_srt=str(cz), transcript_en_path=None,
+        transcript_cz_path=None, en_vtt=str(vtt)
+    )
+    assert [(s.start, s.end) for s in segments] == [(1, 3), (3.2, 5)]
+    assert [s.speaker for s in segments] == ["mom", "daughter"]
+    assert [s.source_text for s in segments] == ["First sentence.", "Second sentence here."]
+    assert " ".join(s.czech_text for s in segments) == (
+        "První česká věta. Druhá česká věta pro překlad."
+    )
+    assert all(not seg.locked_text for seg in segments)
+
+
+def test_czech_srt_optional_polish_requires_key_only_when_selected(tmp_path):
+    cz = tmp_path / "translated.cs.srt"
+    cz.write_text("1\n00:00:00,000 --> 00:00:02,000\nAhoj.\n", encoding="utf-8")
+    pipe = DubberPipeline(api_key="", text_model="offline")
+    with pytest.raises(ValueError, match="OpenAI API klíč"):
+        pipe.prepare(str(cz), str(cz), None, None, ai_polish_translation=True)
+
+
+def test_existing_czech_ai_polish_receives_draft_without_change_of_timing(tmp_path, monkeypatch):
+    cz = tmp_path / "old.cs.srt"
+    cz.write_text("1\n00:01:01,000 --> 00:01:10,000\nStará věta.\n", encoding="utf-8")
+    vtt = tmp_path / "accurate.en.vtt"
+    vtt.write_text(
+        "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nNew sentence.\n",
+        encoding="utf-8"
+    )
+    pipe = _pipe()
+    seen = []
+    def fake_polish(segments, *args, **kwargs):
+        seen.extend([s.draft_czech for s in segments])
+        segments[0].czech_text = "Opravená věta."
+    monkeypatch.setattr(pipe.ai, "polish_segments", fake_polish)
+    rows, _ = pipe.prepare("", str(cz), None, None, en_vtt=str(vtt),
+                           ai_polish_translation=True)
+    assert seen == ["Stará věta."]
+    assert rows[0].czech_text == "Opravená věta."
+    assert rows[0].start == 1
+    assert rows[0].end == 3
