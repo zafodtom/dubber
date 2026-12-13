@@ -861,7 +861,10 @@ class MainWindow(QMainWindow):
         self.scenario_czech.setPlaceholderText("Vyberte repliku a upravte český překlad…")
         self.scenario_czech.textChanged.connect(self._scenario_czech_edited)
         script_lay.addWidget(self.scenario_czech)
-        script_lay.addWidget(QLabel("Hromadná AI revize všech českých replik – společná instrukce:"))
+        script_lay.addWidget(QLabel(
+            "Hromadná AI revize českých replik pro dabing – jedna společná instrukce. "
+            "Samostatná čtenářská SRT se tím nemění."
+        ))
         self.scenario_ai_instruction = QPlainTextEdit()
         self.scenario_ai_instruction.setPlaceholderText(
             "Např.: V celém dialogu důsledně používej ženský rod pro mluvčí daughter. "
