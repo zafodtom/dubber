@@ -872,6 +872,9 @@ class MainWindow(QMainWindow):
         self.scenario_ai_revise_btn = QPushButton("Přepracovat celý český scénář podle instrukce (AI)…")
         self.scenario_ai_revise_btn.clicked.connect(self._rewrite_scenario_with_ai)
         script_lay.addWidget(self.scenario_ai_revise_btn)
+        self.scenario_ai_undo_btn = QPushButton("Vrátit poslední AI revizi scénáře")
+        self.scenario_ai_undo_btn.clicked.connect(self._undo_last_ai_revision)
+        script_lay.addWidget(self.scenario_ai_undo_btn)
         self.table.currentCellChanged.connect(self._scenario_selection_changed)
 
         row_actions = QHBoxLayout()
@@ -1816,6 +1819,35 @@ class MainWindow(QMainWindow):
                         self.scenario_czech.setPlainText(item.text())
                         self.scenario_czech.blockSignals(False)
             self._guide_draft_changed()
+
+    def _undo_last_ai_revision(self):
+        if self.thread and self.thread.isRunning():
+            return
+        history = Path(self.output.text()) / "scenario_history"
+        versions = sorted(history.glob("before_ai_revision_*.json"), reverse=True)
+        if not versions:
+            QMessageBox.information(self, APP_NAME, "Žádná předchozí AI revize není uložená.")
+            return
+        previous = versions[0]
+        if QMessageBox.question(
+            self, APP_NAME,
+            f"Obnovit české texty před poslední AI revizí?\\n{previous.name}\\n"
+            "Současná verze se pro jistotu také zazálohuje."
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            restored = read_scenario(previous)
+            if Path(restored["video"]).resolve() != Path(self.video.text()).resolve():
+                raise ValueError("Historie patří jinému videu.")
+            current = history / ("before_ai_undo_" +
+                        datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".json")
+            write_scenario(current, self.video.text(), self._table_to_segments())
+            self._fill_table(restored["segments"])
+            self._guide_draft_changed()
+            previous.rename(history / ("restored_" + previous.name))
+            self._log(f"AI revize: obnovena předchozí verze {previous.name}.")
+        except (OSError, ValueError, KeyError) as exc:
+            QMessageBox.warning(self, APP_NAME, f"Nepodařilo se obnovit scénář: {exc}")
 
     def _rewrite_scenario_with_ai(self):
         if self.thread and self.thread.isRunning():
@@ -3357,7 +3389,8 @@ class MainWindow(QMainWindow):
             self.cloud_export_btn, self.cloud_import_btn, self.project_open_btn,
             self.guide_project_btn, self.guide_clip_btn, self.guide_prepare_btn,
             self.guide_review_btn, self.guide_approve_btn, self.guide_import_btn, self.guide_finish_btn, self.guide_voice,
-            self.guide_ai_polish, self.scenario_ai_revise_btn, self.scenario_ai_instruction,
+            self.guide_ai_polish, self.scenario_ai_revise_btn, self.scenario_ai_undo_btn,
+            self.scenario_ai_instruction,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
             self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
         ):
