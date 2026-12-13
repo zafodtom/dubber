@@ -3183,11 +3183,11 @@ class MainWindow(QMainWindow):
                 from datetime import datetime as _dt
                 out = Path(self.output.text())
                 history = out / "scenario_history"
-                history.mkdir(parents=True, exist_ok=True)
-                previous = history / (
-                    "before_ai_revision_" + _dt.now().strftime("%Y%m%d_%H%M%S_%f") + ".json"
-                )
                 try:
+                    history.mkdir(parents=True, exist_ok=True)
+                    previous = history / (
+                        "before_ai_revision_" + _dt.now().strftime("%Y%m%d_%H%M%S_%f") + ".json"
+                    )
                     write_scenario(previous, self.video.text(), self._table_to_segments())
                 except (OSError, ValueError, KeyError) as exc:
                     self._ai_revise_pending = False
