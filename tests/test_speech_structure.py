@@ -39,7 +39,7 @@ def test_ai_groups_only_selected_boundaries_and_preserves_input(tmp_path):
     assert "zamítnuto" in result[0].timing_warning
     assert "nejistá" in result[-1].timing_warning
     assert source[0].end == 0.8
-    assert [u["id"] for g in json.loads(report.read_text())["rows"] for u in g["original"]] == [s.id for s in source]
+    assert [u["id"] for g in json.loads(report.read_text(encoding="utf-8"))["rows"] for u in g["original"]] == [s.id for s in source]
     assert calls[0]["text"]["format"]["strict"]
 
 

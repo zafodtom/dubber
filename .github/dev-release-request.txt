@@ -1,1 +1,1 @@
-AI speech boundary proposal before text alignment, independent checkpoint and comparison, preserve original timing and legacy options.
+Fix Windows UTF-8 decoding in AI speech structure comparison regression test; retain all assertions.
