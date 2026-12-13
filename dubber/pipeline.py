@@ -132,9 +132,9 @@ class DubberPipeline:
                 "pocházejí výhradně z Descript VTT."
             )
             self.log(
-                f"Český text předběžně rozdělen do {len(segments)} VTT replik "
-                "podle pořadí textu (nikoli podle časů CZ SRT). "
-                "Před exportem zkontrolujte významové přiřazení."
+                f"VTT: {len(en)} zobrazovacích bloků → {len(segments)} dabingových replik. "
+                "Český návrh přiřazen podle pořadí slov a interpunkce, "
+                "nikoli podle časů CZ SRT. Před exportem zkontrolujte významové přiřazení."
             )
         elif cz:
             segments = build_exact_czech_segments(cz, en)

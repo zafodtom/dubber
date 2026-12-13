@@ -243,20 +243,34 @@ def build_descript_vtt_segments(
     cues: list[SubtitleCue],
     chunks: list[TimedChunk],
 ) -> list[DubbingSegment]:
-    """Split long VTT cues only at plausible utterance boundaries.
+    """Build speech units across display cue boundaries using VTT timing.
 
-    A punctuation boundary followed by a long timed span is a *candidate*
-    pause, not proof of silence. This affects only text segmentation; it never
-    stretches, shortens or offsets the original audio.
+    Keep deliberate within-cue splits; join an unfinished sentence to the
+    next nearby cue of the same speaker. Never cross a long gap or voice change.
+    Without word timestamps, individual cue boundaries are the finest timing.
     """
     by_cue: dict[int, list[TimedChunk]] = {}
     for chunk in chunks:
         by_cue.setdefault(chunk.cue_index, []).append(chunk)
     segments: list[DubbingSegment] = []
+    previous_cue_index = -1
 
     def append_segment(start: float, end: float, parts: list[str]) -> None:
+        nonlocal previous_cue_index
         value = " ".join(parts).strip()
         if value and end > start:
+            # Merge only across successive display cues, not deliberate
+            # internal splits. Keep original outer timestamps verbatim.
+            if segments and previous_cue_index == cue_index - 1:
+                last = segments[-1]
+                gap = start - last.end
+                if (last.speaker == cue.speaker and 0 <= gap <= 0.65
+                        and end - last.start <= 16.0
+                        and not _SENTENCE_END_RE.search(last.source_text.rstrip())):
+                    last.source_text += " " + value
+                    last.end = end
+                    previous_cue_index = cue_index
+                    return
             segments.append(DubbingSegment(
                 id=f"{len(segments):03d}",
                 start=start,
@@ -264,6 +278,7 @@ def build_descript_vtt_segments(
                 source_text=value,
                 speaker=cue.speaker,
             ))
+            previous_cue_index = cue_index
 
     for cue_index, cue in enumerate(cues):
         words = by_cue.get(cue_index, [])

@@ -1,57 +1,68 @@
-"""Order-preserving Czech text alignment to authoritative Descript VTT segments.
+"""Order-preserving Czech draft alignment to VTT speech units.
 
-The Czech SRT is a translation source only: its timestamps are never used.
-For differently segmented subtitle files, this is a conservative deterministic
-first draft for human review, not a semantic/linguistic alignment guarantee.
+Czech subtitle timestamps are never used. Sentence punctuation guides text
+boundaries where available; this is not semantic alignment and requires review.
 """
 from __future__ import annotations
 
 from copy import deepcopy
+import re
+
+_END = re.compile(r"[.!?…][\"'’”»„)\]]*$")
+_CLAUSE = re.compile(r"[,;:][\"'’”»„)\]]*$")
 
 
 def apply_czech_translation(czech_cues, timed_segments):
-    """Allocate *all* Czech words once, following VTT segment order and lengths.
-
-    VTT's ID, start/end, original text and speaker are never changed. Czech
-    cue timestamps are completely ignored. Require user review before export.
-    """
+    """Allocate every Czech word exactly once, preferring sentence boundaries."""
     if not czech_cues or not timed_segments:
         raise ValueError("Chybí český překlad nebo časované repliky VTT.")
     words = " ".join(c.text.strip() for c in czech_cues if c.text.strip()).split()
-    if len(words) < len(timed_segments):
+    n = len(timed_segments)
+    if len(words) < n:
         raise ValueError(
             "České titulky obsahují méně slov než počet VTT replik. "
             "Automatické rozdělení by vynechalo některé repliky; upravte podklady."
         )
-    # When segmentation is already identical, reuse every Czech cue intact.
-    # This avoids unnecessarily slicing natural sentences into random words.
-    if len(czech_cues) == len(timed_segments):
-        result = deepcopy(timed_segments)
-        for seg, cue in zip(result, czech_cues):
-            seg.draft_czech = cue.text.strip()
-            seg.czech_text = cue.text.strip()
-            seg.locked_text = False
-        return result
-
-    # Word-count rather than time-based weights: the SRT timing is not trusted.
-    weights = [max(1, len(s.source_text.split())) for s in timed_segments]
     result = deepcopy(timed_segments)
-    # Reserve one Czech word per target to guarantee nonempty draft texts.
-    remaining = len(words) - len(result)
+    weights = [max(1, len(s.source_text.split())) for s in timed_segments]
     total = sum(weights)
-    quotas = [remaining * w / total for w in weights]
-    extra = [int(q) for q in quotas]
-    outstanding = remaining - sum(extra)
-    order = sorted(range(len(extra)), key=lambda i: (-(quotas[i] - extra[i]), i))
-    for idx in order[:outstanding]:
-        extra[idx] += 1
+    # Exact sentence counts are useful only when every source unit is
+    # a finished single sentence and the Czech punctuation agrees.
+    endings = [i+1 for i, word in enumerate(words) if _END.search(word)]
+    if (len(endings) == n and endings[-1] == len(words)
+            and all(_END.search(s.source_text.rstrip())
+                    and sum(bool(_END.search(w)) for w in s.source_text.split()) == 1
+                    for s in timed_segments)):
+        cuts = endings
+    else:
+        cuts = []
+        pos = 0
+        accumulated = 0
+        for i, (segment, weight) in enumerate(zip(timed_segments, weights)):
+            accumulated += weight
+            if i == n-1:
+                cuts.append(len(words))
+                break
+            lo, hi = pos+1, len(words)-(n-i-1)
+            ideal = max(lo, min(hi, round(len(words)*accumulated/total)))
+            radius = min(6, max(2, round(weight*0.5)))
+            terminal = bool(_END.search(segment.source_text.rstrip()))
+            def score(cut):
+                word = words[cut-1]
+                # Prefer punctuation only near the expected source boundary,
+                # so no individual break can shift the whole remaining draft.
+                bonus = (3.0 if _END.search(word) else
+                         1.0 if _CLAUSE.search(word) else 0.0) if terminal else (
+                         1.0 if _CLAUSE.search(word) else 0.0)
+                return (abs(cut-ideal)-bonus, abs(cut-ideal), cut)
+            pos = min(range(max(lo, ideal-radius), min(hi, ideal+radius)+1), key=score)
+            cuts.append(pos)
     pos = 0
-    for segment, amount in zip(result, extra):
-        take = 1 + amount
-        text = " ".join(words[pos:pos + take])
+    for segment, cut in zip(result, cuts):
+        text = " ".join(words[pos:cut])
         segment.draft_czech = text
         segment.czech_text = text
         segment.locked_text = False
-        pos += take
+        pos = cut
     assert pos == len(words)
     return result

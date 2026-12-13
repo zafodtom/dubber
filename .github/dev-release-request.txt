@@ -1,1 +1,1 @@
-Recover safely from unusable OpenAI batch responses; preserve completed optional polish and original draft, validate IDs and report errors; never retry refusals.
+Merge unfinished nearby VTT display fragments by speaker and punctuation; punctuation-aware Czech draft alignment, no Czech timing.
