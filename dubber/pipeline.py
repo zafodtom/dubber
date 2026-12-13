@@ -114,6 +114,7 @@ class DubberPipeline:
         alignment_method: str = "local",
         output_dir: str | None = None,
         group_short_vtt_units: bool = False,
+        ai_speech_structure: bool = False,
     ) -> tuple[list[DubbingSegment], str]:
         self.progress(2)
         vtt_chunks = []
@@ -127,9 +128,22 @@ class DubberPipeline:
             en = parse_descript_srt(en_srt) if en_srt else []
         cz = parse_srt(cz_srt) if cz_srt else []
 
+        structured = None
+        if en_vtt and vtt_chunks and ai_speech_structure:
+            if self.ai is None:
+                raise ValueError("AI členění promluv vyžaduje OpenAI API klíč.")
+            from .speech_structure import analyze_speech_structure
+            units = build_descript_vtt_segments(en, vtt_chunks, merge_display_cues=False)
+            out = Path(output_dir) if output_dir else None
+            structured = analyze_speech_structure(
+                units, self.ai,
+                checkpoint=out/"ai_structure_checkpoint.json" if out else None,
+                report=out/"ai_structure_comparison.json" if out else None,
+                log=self.log, check_cancel=self._check_cancel, progress=self.progress,
+            )
         has_czech_draft = bool(cz)
         if cz and en_vtt and vtt_chunks:
-            segments = build_descript_vtt_segments(en, vtt_chunks)
+            segments = structured if structured is not None else build_descript_vtt_segments(en, vtt_chunks)
             from .subtitles import vtt_boundary_diagnostics
             self.log(vtt_boundary_diagnostics(en))
             self.log(
@@ -141,7 +155,9 @@ class DubberPipeline:
                     raise ValueError("Významové párování vyžaduje OpenAI API klíč.")
                 segments = align_czech_semantically(
                     cz, segments, self.ai,
-                    checkpoint=Path(output_dir)/"ai_alignment_checkpoint.json" if output_dir else None,
+                    checkpoint=Path(output_dir)/(
+                        "ai_alignment_structured_checkpoint.json" if structured is not None
+                        else "ai_alignment_checkpoint.json") if output_dir else None,
                     log=self.log, check_cancel=self._check_cancel, progress=self.progress,
                 )
             elif alignment_method == "local":
@@ -155,7 +171,7 @@ class DubberPipeline:
             self.log("České SRT bez VTT: používám český překlad i časování.")
         elif en:
             if en_vtt and vtt_chunks:
-                segments = build_descript_vtt_segments(en, vtt_chunks)
+                segments = structured if structured is not None else build_descript_vtt_segments(en, vtt_chunks)
                 self.log(
                     f"Descript VTT: vytvořeno {len(segments)} promluv z {len(en)} bloků "
                     "podle časování textu a interpunkce."
@@ -173,7 +189,7 @@ class DubberPipeline:
 
         # Group only after alignment so the paid per-VTT-unit checkpoint
         # remains compatible with existing projects and the original mapping.
-        if en_vtt and vtt_chunks and group_short_vtt_units:
+        if en_vtt and vtt_chunks and group_short_vtt_units and structured is None:
             from .subtitles import group_short_speech_units
             before = len(segments)
             if any(not seg.speaker for seg in segments):
@@ -194,7 +210,9 @@ class DubberPipeline:
                 self.log("OpenAI: vylepšuji existující český překlad podle anglického kontextu.")
                 self.ai.polish_segments(segments, transcript_en, transcript_cz,
                                         log=self.log, preserve_draft_on_error=True,
-                                        checkpoint=Path(output_dir)/"ai_polish_checkpoint.json" if output_dir else None,
+                                        checkpoint=Path(output_dir)/(
+                                            "ai_polish_structured_checkpoint.json" if structured is not None
+                                            else "ai_polish_checkpoint.json") if output_dir else None,
                                         check_cancel=self._check_cancel)
             else:
                 self.log("AI vylepšení překladu vypnuto – český text ponechán jako návrh.")

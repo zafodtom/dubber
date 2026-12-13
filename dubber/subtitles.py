@@ -242,6 +242,7 @@ def parse_descript_vtt(path: str | Path) -> tuple[list[SubtitleCue], list[TimedC
 def build_descript_vtt_segments(
     cues: list[SubtitleCue],
     chunks: list[TimedChunk],
+    *, merge_display_cues: bool = True,
 ) -> list[DubbingSegment]:
     """Build speech units across display cue boundaries using VTT timing.
 
@@ -261,7 +262,7 @@ def build_descript_vtt_segments(
         if value and end > start:
             # Merge only across successive display cues, not deliberate
             # internal splits. Keep original outer timestamps verbatim.
-            if segments and previous_cue_index == cue_index - 1:
+            if merge_display_cues and segments and previous_cue_index == cue_index - 1:
                 last = segments[-1]
                 gap = start - last.end
                 if (last.speaker == cue.speaker and 0 <= gap <= 0.65

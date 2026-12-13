@@ -191,7 +191,8 @@ def align_czech_semantically(cues, segments, ai, *, checkpoint=None,
         seg.draft_czech = seg.czech_text = " ".join(words[cursor:row["end"]])
         seg.locked_text = False
         if row["review"]:
-            seg.timing_warning = "AI párování: nejistá významová shoda; zkontrolujte text."
+            seg.timing_warning = " ".join(filter(None, (seg.timing_warning,
+                "AI párování: nejistá významová shoda; zkontrolujte text.")))
         cursor = row["end"]
     assert cursor == total
     log(f"AI párování: {n} replik, {total} slov bez vynechání či duplikace; "

@@ -1,1 +1,1 @@
-Global script revision: structured JSON responses, input-bound atomic batch checkpoints, cancellation safety and resume.
+AI speech boundary proposal before text alignment, independent checkpoint and comparison, preserve original timing and legacy options.

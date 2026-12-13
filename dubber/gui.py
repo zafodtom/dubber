@@ -215,6 +215,7 @@ class Worker(QObject):
                     alignment_method=p.get("alignment_method", "local"),
                     output_dir=p.get("output_dir") or None,
                     group_short_vtt_units=bool(p.get("group_short_vtt_units", False)),
+                    ai_speech_structure=bool(p.get("ai_speech_structure", False)),
                 )
                 if self.mode == "prepare":
                     if p.get("guided"):
@@ -1514,13 +1515,24 @@ class MainWindow(QMainWindow):
             "nepřepisuje překlad. Výsledky dávek se ukládají do Output."
         )
         form.addRow("Přiřazení překladu", self.guide_alignment)
-        self.guide_group_short = QCheckBox("Spojit krátké sousední VTT promluvy")
+        self.guide_ai_structure = QCheckBox("AI členění promluv před přiřazením překladu (doporučeno)")
+        self.guide_ai_structure.setChecked(True)
+        self.guide_ai_structure.setToolTip(
+            "AI navrhne spojení sousedních časovaných jednotek podle významu. "
+            "Časové značky ani text nepřepisuje. Neznámé hlasy je třeba zkontrolovat."
+        )
+        form.addRow("AI struktura", self.guide_ai_structure)
+        self.guide_group_short = QCheckBox("Spojit krátké sousední VTT promluvy (lokální alternativa)")
         self.guide_group_short.setChecked(True)
         self.guide_group_short.setToolTip(
             "Po přiřazení textu spojí blízké promluvy stejného mluvčího. "
             "Pokud VTT neobsahuje mluvčí a video má více hlasů, volbu raději vypněte."
         )
         form.addRow("Členění promluv", self.guide_group_short)
+        self.guide_ai_structure.toggled.connect(lambda _: self._wizard_refresh())
+        self.guide_structure_preview = QPushButton("Porovnat poslední návrh AI členění s původními hranicemi…")
+        self.guide_structure_preview.clicked.connect(self._show_structure_comparison)
+        form.addRow("", self.guide_structure_preview)
         self.guide_ai_polish = QCheckBox(
             "Vylepšit existující český překlad přes OpenAI (jinak použít původní znění)"
         )
@@ -1653,8 +1665,15 @@ class MainWindow(QMainWindow):
         if hasattr(self, "guide_alignment"):
             self.guide_alignment.setEnabled(bool(self.cz_srt.text() and self.en_vtt.text())
                                             and not self._wizard_busy)
+        if hasattr(self, "guide_ai_structure"):
+            self.guide_ai_structure.setEnabled(bool(self.en_vtt.text()) and not self._wizard_busy)
         if hasattr(self, "guide_group_short"):
-            self.guide_group_short.setEnabled(bool(self.en_vtt.text()) and not self._wizard_busy)
+            self.guide_group_short.setEnabled(bool(self.en_vtt.text()) and not self._wizard_busy
+                                              and not self.guide_ai_structure.isChecked())
+        if hasattr(self, "guide_structure_preview"):
+            self.guide_structure_preview.setEnabled(bool(self.output.text())
+                and (Path(self.output.text())/"ai_structure_comparison.json").is_file()
+                and not self._wizard_busy)
         if hasattr(self, "guide_kaggle_btn"):
             cloud_step = stage == "import"
             for item in (self.guide_kaggle_btn, self.guide_folder_btn, self.guide_wait):
@@ -1734,6 +1753,39 @@ class MainWindow(QMainWindow):
             return
         self.tabs.setCurrentWidget(self.guide_tab)
         self._refresh_guide()
+
+    def _show_structure_comparison(self):
+        try:
+            data = json.loads((Path(self.output.text())/"ai_structure_comparison.json")
+                              .read_text(encoding="utf-8"))
+            groups = data["rows"]
+            lines = [f"Poslední AI návrh: {sum(len(g['original']) for g in groups)} "
+                     f"vstupních časovaných jednotek → {len(groups)} promluv.",
+                     "Porovnání vychází z poslední dokončené analýzy VTT, nikoli z ručních úprav scénáře.", ""]
+            for group in groups:
+                lines.append(f"{group['id']}  {seconds_to_ts(group['start'])} – "
+                             f"{seconds_to_ts(group['end'])}  {group['speaker'] or 'Neznámý mluvčí'}")
+                for unit in group["original"]:
+                    lines.append(f"  {unit['id']}  {seconds_to_ts(unit['start'])} – "
+                                 f"{seconds_to_ts(unit['end'])}: {unit['text']}")
+                lines.append("  → " + group["text"])
+                if group.get("warning"):
+                    lines.append("  VAROVÁNÍ: " + group["warning"])
+                lines.append("")
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Porovnání členění promluv")
+            dialog.resize(950, 650)
+            layout = QVBoxLayout(dialog)
+            view = QPlainTextEdit()
+            view.setReadOnly(True)
+            view.setPlainText("\n".join(lines))
+            layout.addWidget(view)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            dialog.exec()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            QMessageBox.warning(self, APP_NAME, f"Návrh členění nelze načíst: {exc}")
 
     def _guide_open_output(self):
         if self.output.text() and Path(self.output.text()).is_dir():
@@ -2404,6 +2456,7 @@ class MainWindow(QMainWindow):
         index = self.guide_alignment.findData(data.get("alignment_method", "ai"))
         self.guide_alignment.setCurrentIndex(max(0, index))
         self.guide_group_short.setChecked(bool(data.get("group_short_vtt_units", True)))
+        self.guide_ai_structure.setChecked(bool(data.get("ai_speech_structure", True)))
         self.loudness_match.setChecked(bool(data.get("loudness_match", True)))
         self.loudness_offset_lu.setValue(float(data.get("loudness_offset_lu", 0.0)))
 
@@ -2432,6 +2485,7 @@ class MainWindow(QMainWindow):
             "ai_polish_translation": self.guide_ai_polish.isChecked(),
             "alignment_method": self.guide_alignment.currentData() or "ai",
             "group_short_vtt_units": self.guide_group_short.isChecked(),
+            "ai_speech_structure": self.guide_ai_structure.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "tts_provider": self.tts_provider.currentData() or "xtts",
@@ -2478,6 +2532,7 @@ class MainWindow(QMainWindow):
             "ai_polish_translation": self.guide_ai_polish.isChecked(),
             "alignment_method": self.guide_alignment.currentData() or "ai",
             "group_short_vtt_units": self.guide_group_short.isChecked(),
+            "ai_speech_structure": self.guide_ai_structure.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "tts_provider": self.tts_provider.currentData() or "xtts",
@@ -2505,6 +2560,9 @@ class MainWindow(QMainWindow):
             if not p.get("cz_srt") and (p.get("en_vtt") or p.get("en_srt")) and not p.get("api_key"):
                 required.append(("OpenAI API key pro EN→CZ překlad", str(p.get("api_key") or "")))
 
+        if (mode in {"prepare", "full"} and p.get("en_vtt")
+                and p.get("ai_speech_structure") and not p.get("api_key")):
+            required.append(("OpenAI API key pro AI členění (nebo zvolte lokální)", ""))
         if (mode in {"prepare", "full"} and p.get("cz_srt") and p.get("en_vtt")
                 and p.get("alignment_method") == "ai" and not p.get("api_key")):
             required.append(("OpenAI API key pro významové párování (nebo zvolte lokální)", ""))
@@ -3460,6 +3518,7 @@ class MainWindow(QMainWindow):
             self.guide_project_btn, self.guide_clip_btn, self.guide_prepare_btn,
             self.guide_review_btn, self.guide_approve_btn, self.guide_import_btn, self.guide_finish_btn, self.guide_voice,
             self.guide_ai_polish, self.guide_alignment, self.guide_group_short, self.guide_reprepare_btn,
+            self.guide_ai_structure, self.guide_structure_preview,
             self.scenario_ai_revise_btn, self.scenario_ai_undo_btn,
             self.scenario_ai_instruction,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
