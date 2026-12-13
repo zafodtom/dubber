@@ -1,0 +1,1 @@
+Dubber CZ SRT wording with authoritative Descript VTT timing (including reading SRT), wizard AI enhancement opt-in, global AI review and undo/history. Final PR #17 acceptance.
