@@ -1,1 +1,1 @@
-Validate batch-local alignment coordinates; bounded correction for invalid numeric JSON; preserve absolute checkpoints; VTT merge diagnostics.
+Report incomplete alignment response counts, preserve checkpoint; optional short VTT speech grouping after alignment.

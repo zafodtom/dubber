@@ -336,3 +336,33 @@ def vtt_boundary_diagnostics(cues: list[SubtitleCue]) -> str:
         f"konec věty {counts['punctuation']}; délka > 16 s {counts['duration']}; "
         f"kandidáti ke spojení {counts['eligible']}."
     )
+
+
+def group_short_speech_units(segments: list[DubbingSegment]) -> list[DubbingSegment]:
+    """Group neighboring prepared units without modifying alignment checkpoints.
+
+    Only join matching speakers/profiles across gaps <= 0.65 s; aim for
+    roughly 6 s, cap merged groups at 10 s. Input intervals remain authoritative.
+    """
+    from dataclasses import replace
+    result: list[DubbingSegment] = []
+    for seg in segments:
+        if result:
+            last = result[-1]
+            gap = seg.start - last.end
+            if (last.speaker == seg.speaker and last.voice_profile == seg.voice_profile
+                    and last.locked_text == seg.locked_text
+                    and 0 <= gap <= 0.65
+                    and last.end-last.start < 6.0
+                    and seg.end-last.start <= 10.0):
+                last.end = seg.end
+                for field in ("source_text", "draft_czech", "czech_text"):
+                    setattr(last, field, " ".join(
+                        value.strip() for value in (getattr(last, field), getattr(seg, field))
+                        if value.strip()))
+                if seg.timing_warning and seg.timing_warning not in last.timing_warning:
+                    last.timing_warning = " ".join(filter(None, (last.timing_warning,
+                                                               seg.timing_warning)))
+                continue
+        result.append(replace(seg, id=f"{len(result):03d}"))
+    return result

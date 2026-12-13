@@ -162,3 +162,38 @@ def test_vtt_diagnostics_do_not_modify_boundaries():
     assert "mezera > 0,65 s 1" in log
     assert "konec věty 1" in log
     assert "kandidáti ke spojení 1" in log
+
+
+def test_incomplete_mapping_reports_expected_and_received_counts(tmp_path):
+    cues,segs=inputs()
+    ai,calls=service([reply(rows(0,1))])
+    with pytest.raises(OpenAIResponseError,match="očekáváno 2, vráceno 1"):
+        align_czech_semantically(cues,segs,ai,checkpoint=tmp_path/"a.json")
+    assert len(calls)==1
+    assert not (tmp_path/"a.json").exists()
+
+
+def test_grouping_preserves_words_metadata_and_original_intervals():
+    from dubber.subtitles import group_short_speech_units
+    original=[
+        DubbingSegment("000",0,1,"Hello.",draft_czech="Ahoj.",czech_text="Ahoj.",speaker="A"),
+        DubbingSegment("001",1.3,3,"How are you?",draft_czech="Jak se máš?",czech_text="Jak se máš?",
+                       speaker="A",timing_warning="Zkontrolovat."),
+        DubbingSegment("002",3.1,4,"Fine.",draft_czech="Dobře.",czech_text="Dobře.",speaker="B"),
+        DubbingSegment("003",5,6,"Thanks.",draft_czech="Díky.",czech_text="Díky.",speaker="B"),
+    ]
+    grouped=group_short_speech_units(original)
+    assert [(s.id,s.start,s.end,s.speaker) for s in grouped]==[
+        ("000",0,3,"A"),("001",3.1,4,"B"),("002",5,6,"B")]
+    assert " ".join(s.czech_text for s in grouped)==" ".join(s.czech_text for s in original)
+    assert " ".join(s.source_text for s in grouped)==" ".join(s.source_text for s in original)
+    assert grouped[0].timing_warning=="Zkontrolovat."
+    assert original[0].end==1
+
+
+def test_grouping_respects_gap_and_duration():
+    from dubber.subtitles import group_short_speech_units
+    original=[DubbingSegment(str(i),a,b,"Text",speaker="A")
+              for i,(a,b) in enumerate([(0,5),(5.2,9),(9.1,10),(10.8,11)])]
+    grouped=group_short_speech_units(original)
+    assert [(s.start,s.end) for s in grouped]==[(0,9),(9.1,10),(10.8,11)]

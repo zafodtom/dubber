@@ -212,6 +212,7 @@ class Worker(QObject):
                     ai_polish_translation=bool(p.get("ai_polish_translation", False)),
                     alignment_method=p.get("alignment_method", "local"),
                     output_dir=p.get("output_dir") or None,
+                    group_short_vtt_units=bool(p.get("group_short_vtt_units", False)),
                 )
                 if self.mode == "prepare":
                     if p.get("guided"):
@@ -1511,6 +1512,13 @@ class MainWindow(QMainWindow):
             "nepřepisuje překlad. Výsledky dávek se ukládají do Output."
         )
         form.addRow("Přiřazení překladu", self.guide_alignment)
+        self.guide_group_short = QCheckBox("Spojit krátké sousední VTT promluvy")
+        self.guide_group_short.setChecked(True)
+        self.guide_group_short.setToolTip(
+            "Po přiřazení textu spojí blízké promluvy stejného mluvčího. "
+            "Pokud VTT neobsahuje mluvčí a video má více hlasů, volbu raději vypněte."
+        )
+        form.addRow("Členění promluv", self.guide_group_short)
         self.guide_ai_polish = QCheckBox(
             "Vylepšit existující český překlad přes OpenAI (jinak použít původní znění)"
         )
@@ -1643,6 +1651,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "guide_alignment"):
             self.guide_alignment.setEnabled(bool(self.cz_srt.text() and self.en_vtt.text())
                                             and not self._wizard_busy)
+        if hasattr(self, "guide_group_short"):
+            self.guide_group_short.setEnabled(bool(self.en_vtt.text()) and not self._wizard_busy)
         if hasattr(self, "guide_kaggle_btn"):
             cloud_step = stage == "import"
             for item in (self.guide_kaggle_btn, self.guide_folder_btn, self.guide_wait):
@@ -2386,6 +2396,7 @@ class MainWindow(QMainWindow):
         self.guide_ai_polish.setChecked(bool(data.get("ai_polish_translation", False)))
         index = self.guide_alignment.findData(data.get("alignment_method", "ai"))
         self.guide_alignment.setCurrentIndex(max(0, index))
+        self.guide_group_short.setChecked(bool(data.get("group_short_vtt_units", True)))
         self.loudness_match.setChecked(bool(data.get("loudness_match", True)))
         self.loudness_offset_lu.setValue(float(data.get("loudness_offset_lu", 0.0)))
 
@@ -2413,6 +2424,7 @@ class MainWindow(QMainWindow):
             "ai_directing": self.ai_directing.isChecked(),
             "ai_polish_translation": self.guide_ai_polish.isChecked(),
             "alignment_method": self.guide_alignment.currentData() or "ai",
+            "group_short_vtt_units": self.guide_group_short.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "tts_provider": self.tts_provider.currentData() or "xtts",
@@ -2458,6 +2470,7 @@ class MainWindow(QMainWindow):
             "ai_directing": self.ai_directing.isChecked(),
             "ai_polish_translation": self.guide_ai_polish.isChecked(),
             "alignment_method": self.guide_alignment.currentData() or "ai",
+            "group_short_vtt_units": self.guide_group_short.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "tts_provider": self.tts_provider.currentData() or "xtts",
@@ -3436,7 +3449,7 @@ class MainWindow(QMainWindow):
             self.cloud_export_btn, self.cloud_import_btn, self.project_open_btn,
             self.guide_project_btn, self.guide_clip_btn, self.guide_prepare_btn,
             self.guide_review_btn, self.guide_approve_btn, self.guide_import_btn, self.guide_finish_btn, self.guide_voice,
-            self.guide_ai_polish, self.guide_alignment, self.guide_reprepare_btn,
+            self.guide_ai_polish, self.guide_alignment, self.guide_group_short, self.guide_reprepare_btn,
             self.scenario_ai_revise_btn, self.scenario_ai_undo_btn,
             self.scenario_ai_instruction,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,

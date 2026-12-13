@@ -113,6 +113,7 @@ class DubberPipeline:
         ai_polish_translation: bool = False,
         alignment_method: str = "local",
         output_dir: str | None = None,
+        group_short_vtt_units: bool = False,
     ) -> tuple[list[DubbingSegment], str]:
         self.progress(2)
         vtt_chunks = []
@@ -169,6 +170,18 @@ class DubberPipeline:
             self.log("České SRT není zadáno – překládám anglický podklad do češtiny.")
         else:
             raise ValueError("Zadejte české SRT, nebo anglické Descript VTT / SRT.")
+
+        # Group only after alignment so the paid per-VTT-unit checkpoint
+        # remains compatible with existing projects and the original mapping.
+        if en_vtt and vtt_chunks and group_short_vtt_units:
+            from .subtitles import group_short_speech_units
+            before = len(segments)
+            if any(not seg.speaker for seg in segments):
+                self.log("VTT: chybí označení některých mluvčích; "
+                         "zkontrolujte, zda spojené promluvy patří stejnému hlasu.")
+            segments = group_short_speech_units(segments)
+            self.log(f"VTT souvislé promluvy: {before} → {len(segments)} replik. "
+                     "Zachovány krajní časové značky a texty.")
 
         transcript_en = read_transcript(transcript_en_path)
         transcript_cz = read_transcript(transcript_cz_path)

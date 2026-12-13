@@ -17,8 +17,13 @@ class AlignmentBoundaryError(OpenAIResponseError):
 
 
 def _validate(rows, target, cursor, upper, total, remaining):
-    if not isinstance(rows, list) or len(rows) != len(target):
-        raise OpenAIResponseError("AI nevrátila všechny hranice.")
+    if not isinstance(rows, list) or not rows:
+        raise OpenAIResponseError("AI nevrátila žádné použitelné hranice.")
+    if len(rows) != len(target):
+        raise OpenAIResponseError(
+            f"AI nevrátila všechny hranice: očekáváno {len(target)}, "
+            f"vráceno {len(rows)}."
+        )
     for row, seg in zip(rows, target):
         if not isinstance(row, dict) or row.get("id") != seg.id:
             raise OpenAIResponseError("AI změnila pořadí nebo ID replik.")
