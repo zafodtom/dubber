@@ -2315,6 +2315,7 @@ class MainWindow(QMainWindow):
         self.xtts_speed.setValue(saved_xtts_speed)
         self.xtts_compact_pauses.setChecked(bool(data.get("xtts_compact_pauses", True)))
         self._saved_xtts_profile = data.get("xtts_profile", "")
+        self.guide_ai_polish.setChecked(bool(data.get("ai_polish_translation", False)))
         self.loudness_match.setChecked(bool(data.get("loudness_match", True)))
         self.loudness_offset_lu.setValue(float(data.get("loudness_offset_lu", 0.0)))
 
@@ -2384,6 +2385,7 @@ class MainWindow(QMainWindow):
             "natural_voice_mode": self.natural_voice_mode.isChecked(),
             "adapt_czech_timing": self.adapt_czech_timing.isChecked(),
             "ai_directing": self.ai_directing.isChecked(),
+            "ai_polish_translation": self.guide_ai_polish.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "tts_provider": self.tts_provider.currentData() or "xtts",
