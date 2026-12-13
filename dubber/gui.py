@@ -381,6 +381,7 @@ class MainWindow(QMainWindow):
         self._guide_exported_digest = ""
         self._guide_rendered_digest = ""
         self._ai_revise_pending = False
+        self._ai_revise_applied = False
         self._review_video_path = ""
         self._publish_launch_pending = False
         self._review_notes = {}
@@ -1876,6 +1877,7 @@ class MainWindow(QMainWindow):
             return
         p["global_review_instruction"] = instruction
         self._ai_revise_pending = True
+        self._ai_revise_applied = False
         self._guided_action = "rewrite_all"
         self._start_worker("rewrite_all", p, segments=self._table_to_segments())
 
@@ -3198,6 +3200,7 @@ class MainWindow(QMainWindow):
             self._fill_table(list(segments))
             if self._ai_revise_pending:
                 self._guide_draft_changed()
+                self._ai_revise_applied = True
                 self._ai_revise_pending = False
 
     @Slot(object)
@@ -3205,6 +3208,9 @@ class MainWindow(QMainWindow):
         files = dict(result)
         utility = files.get("utility")
         if utility == "scenario_ai_revised":
+            if not self._ai_revise_applied:
+                self._log("AI revize neuložena – nebylo možné bezpečně zálohovat původní scénář.")
+                return
             self._log("AI revize všech českých replik dokončena. Zkontrolujte texty a znovu potvrďte scénář.")
             self.tabs.setCurrentWidget(self.script_tab)
             self.progress.setValue(100)
