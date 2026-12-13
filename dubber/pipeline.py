@@ -170,7 +170,11 @@ class DubberPipeline:
                                         log=self.log)
             else:
                 self.log("AI vylepšení překladu vypnuto – český text ponechán jako návrh.")
-            voice_instruction = "Czech dubbing from existing Czech subtitle translation."
+            voice_instruction = (
+                "Local XTTS-v2 voice profile; exact Czech subtitle text."
+                if not en_vtt and not ai_polish_translation
+                else "Czech dubbing from existing Czech subtitle translation."
+            )
             self.progress(25)
         else:
             if self.ai is None:
