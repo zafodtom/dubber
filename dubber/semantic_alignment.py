@@ -13,20 +13,20 @@ _BATCH = 24
 
 
 class AlignmentBoundaryError(OpenAIResponseError):
-    """Completed structured response with invalid alignment coordinates."""
+    """Completed structured response with invalid alignment coordinates or row structure."""
 
 
 def _validate(rows, target, cursor, upper, total, remaining):
     if not isinstance(rows, list) or not rows:
         raise OpenAIResponseError("AI nevrátila žádné použitelné hranice.")
     if len(rows) != len(target):
-        raise OpenAIResponseError(
+        raise AlignmentBoundaryError(
             f"AI nevrátila všechny hranice: očekáváno {len(target)}, "
             f"vráceno {len(rows)}."
         )
     for row, seg in zip(rows, target):
         if not isinstance(row, dict) or row.get("id") != seg.id:
-            raise OpenAIResponseError("AI změnila pořadí nebo ID replik.")
+            raise AlignmentBoundaryError("AI změnila pořadí nebo ID replik.")
         end = row.get("end")
         if type(end) is not int or not cursor < end <= upper:
             detail = str(end) if type(end) is int else "není celé číslo"
@@ -35,7 +35,7 @@ def _validate(rows, target, cursor, upper, total, remaining):
                 f"replika {seg.id}, hranice {detail}, povoleno {cursor+1} až {upper}."
             )
         if type(row.get("review")) is not bool:
-            raise OpenAIResponseError("AI nevrátila příznak kontroly.")
+            raise AlignmentBoundaryError("AI nevrátila příznak kontroly.")
         cursor = end
     if cursor > total-remaining or (remaining == 0 and cursor != total):
         raise AlignmentBoundaryError(
@@ -43,6 +43,23 @@ def _validate(rows, target, cursor, upper, total, remaining):
             f"nejvyšší povolená {total-remaining}."
         )
     return cursor
+
+
+def _strip_following_context(rows, target, following):
+    """Ignore only an exact, ordered suffix of known lookahead IDs.
+
+    Do not guess missing IDs, reorder rows, discard unknown IDs or accept
+    duplicates. The retained target rows still pass the full boundary validator.
+    """
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return rows, 0
+    count = len(rows)-len(target)
+    if not 0 < count <= len(following):
+        return rows, 0
+    expected = [s.id for s in target] + [s.id for s in following[:count]]
+    if [row.get("id") for row in rows] != expected:
+        return rows, 0
+    return rows[:len(target)], count
 
 
 def align_czech_semantically(cues, segments, ai, *, checkpoint=None,
@@ -109,7 +126,9 @@ def align_czech_semantically(cues, segments, ai, *, checkpoint=None,
             "Use at least one word per unit; never skip or duplicate words. Leave following "
             "dialogue for following units. In the final batch consume all remaining words. "
             "Set review=true whenever the match is uncertain or the supplied translation "
-            "does not match the source. Return JSON only: "
+            "does not match the source. Return rows for requested IDs ONLY, in their exact "
+            "order. previous_source and following_source are context, never output rows "
+            "for them. Return JSON only: "
             '{"segments":[{"id":"000","end":12,"review":false}]}\n'
             + json.dumps(payload, ensure_ascii=False)
         )
@@ -121,9 +140,13 @@ def align_czech_semantically(cues, segments, ai, *, checkpoint=None,
                 response = ai.client.responses.create(model=ai.text_model, input=prompt)
                 # Refusals, incomplete responses, and malformed JSON are not
                 # retried here. Only a completed structured result with an
-                # invalid numeric boundary receives one format correction.
+                # invalid boundary or nonempty row structure receives one format correction.
                 data = ai._response_json(response)
-                batch = data.get("segments")
+                batch, ignored = _strip_following_context(
+                    data.get("segments"), segments[offset:stop], segments[stop:stop+3]
+                )
+                if ignored:
+                    log(f"AI párování: vynecháno {ignored} nadbytečných položek kontextu.")
                 if isinstance(batch, list):
                     batch = [
                         {**r, "end": cursor+r["end"]}
@@ -137,10 +160,13 @@ def align_czech_semantically(cues, segments, ai, *, checkpoint=None,
                 except AlignmentBoundaryError:
                     if attempt:
                         raise
-                    log("AI párování: neplatné číselné hranice; jeden opravný pokus stejné dávky.")
+                    log("AI párování: neplatná struktura nebo hranice; jeden opravný pokus stejné dávky.")
                     prompt += (
-                        "\nFORMAT CORRECTION: The previous completed JSON contained invalid "
-                        "numeric boundaries. Use only the numbered local words supplied above. "
+                        "\nFORMAT CORRECTION: The previous completed JSON had an invalid "
+                        "row structure or numeric boundaries. Use only the numbered local words "
+                        "supplied above. Return exactly one row for each of these IDs, in order: "
+                        + json.dumps([s.id for s in segments[offset:stop]]) +
+                        ". Never return context IDs. "
                         f"Return exactly {stop-offset} strictly increasing integer end values "
                         f"between 1 and {upper-cursor}. "
                         + (f"The final end must equal {upper-cursor}." if not remaining else

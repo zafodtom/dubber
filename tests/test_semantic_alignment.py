@@ -166,10 +166,10 @@ def test_vtt_diagnostics_do_not_modify_boundaries():
 
 def test_incomplete_mapping_reports_expected_and_received_counts(tmp_path):
     cues,segs=inputs()
-    ai,calls=service([reply(rows(0,1))])
+    ai,calls=service([reply(rows(0,1)),reply(rows(0,1))])
     with pytest.raises(OpenAIResponseError,match="očekáváno 2, vráceno 1"):
         align_czech_semantically(cues,segs,ai,checkpoint=tmp_path/"a.json")
-    assert len(calls)==1
+    assert len(calls)==2
     assert not (tmp_path/"a.json").exists()
 
 
@@ -197,3 +197,51 @@ def test_grouping_respects_gap_and_duration():
               for i,(a,b) in enumerate([(0,5),(5.2,9),(9.1,10),(10.8,11)])]
     grouped=group_short_speech_units(original)
     assert [(s.start,s.end) for s in grouped]==[(0,9),(9.1,10),(10.8,11)]
+
+
+def test_exact_lookahead_suffix_is_ignored_and_not_consumed(tmp_path):
+    cues,segs=inputs(27)
+    path=tmp_path/"a.json"
+    first=rows(0,27)  # 24 requested + 3 known following IDs
+    last=[{"id":str(i),"end":2*(i-23),"review":False} for i in range(24,27)]
+    ai,calls=service([reply(first),reply(last)])
+    log=[]
+    result=align_czech_semantically(cues,segs,ai,checkpoint=path,log=log.append)
+    assert len(calls)==2
+    assert " ".join(s.czech_text for s in result)==cues[0].text
+    saved=json.loads(path.read_text())["rows"]
+    assert saved[23]["end"]==48
+    assert saved[24]["end"]==50
+    assert any("3 nadbytečných" in item for item in log)
+
+
+def test_unknown_extra_id_is_not_silently_discarded(tmp_path):
+    cues,segs=inputs(27)
+    path=tmp_path/"a.json"
+    bad=rows(0,24)+[{"id":"unknown","end":50,"review":False}]
+    ai,calls=service([reply(bad),reply(bad)])
+    with pytest.raises(OpenAIResponseError,match="očekáváno 24, vráceno 25"):
+        align_czech_semantically(cues,segs,ai,checkpoint=path)
+    assert len(calls)==2
+    assert not path.exists()
+
+
+def test_nonempty_incomplete_rows_can_be_corrected(tmp_path):
+    cues,segs=inputs()
+    ai,calls=service([reply(rows(0,1)),reply(rows(0,2))])
+    result=align_czech_semantically(cues,segs,ai,checkpoint=tmp_path/"a.json")
+    assert len(calls)==2
+    assert "FORMAT CORRECTION" in calls[1]["input"]
+    assert " ".join(s.czech_text for s in result)==cues[0].text
+
+
+def test_context_suffix_does_not_allow_invalid_target_boundaries(tmp_path):
+    cues,segs=inputs(27)
+    path=tmp_path/"a.json"
+    bad=rows(0,27)
+    bad[1]["end"]=bad[0]["end"]
+    ai,calls=service([reply(bad),reply(bad)])
+    with pytest.raises(OpenAIResponseError,match="neplatnou hranici"):
+        align_czech_semantically(cues,segs,ai,checkpoint=path)
+    assert len(calls)==2
+    assert not path.exists()

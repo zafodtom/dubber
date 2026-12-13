@@ -1,1 +1,1 @@
-Report incomplete alignment response counts, preserve checkpoint; optional short VTT speech grouping after alignment.
+Validate completed alignment row structures; ignore only exact known lookahead suffix, retain strict coordinate checks and existing checkpoint compatibility.
