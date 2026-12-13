@@ -35,6 +35,7 @@ from .media import (
     source_video_duration,
 )
 from .models import DubbingSegment
+from .subtitle_alignment import apply_czech_translation
 from .openai_service import OpenAIService
 from .subtitles import (
     build_descript_vtt_segments, build_exact_czech_segments, build_groups,
@@ -108,6 +109,7 @@ class DubberPipeline:
         transcript_en_path: str | None,
         transcript_cz_path: str | None,
         en_vtt: str | None = None,
+        ai_polish_translation: bool = False,
     ) -> tuple[list[DubbingSegment], str]:
         self.progress(2)
         vtt_chunks = []
@@ -121,21 +123,23 @@ class DubberPipeline:
             en = parse_descript_srt(en_srt) if en_srt else []
         cz = parse_srt(cz_srt) if cz_srt else []
 
-        if cz:
-            exact_czech = True
-            if en:
-                self.log(
-                    "České SRT nalezeno – používám jeho přesný text a časování. "
-                    "Anglické VTT/SRT slouží jen jako významový kontext."
-                )
-            else:
-                self.log(
-                    "České SRT nalezeno bez EN VTT/SRT – používám české SRT jako jediný "
-                    "autoritativní podklad pro text i časování."
-                )
+        has_czech_draft = bool(cz)
+        if cz and en_vtt and vtt_chunks:
+            segments = build_descript_vtt_segments(en, vtt_chunks)
+            segments = apply_czech_translation(cz, segments)
+            self.log(
+                "České SRT: převzat pouze překlad, časování i hranice replik "
+                "pocházejí výhradně z Descript VTT."
+            )
+            self.log(
+                f"Český text předběžně rozdělen do {len(segments)} VTT replik "
+                "podle pořadí textu (nikoli podle časů CZ SRT). "
+                "Před exportem zkontrolujte významové přiřazení."
+            )
+        elif cz:
             segments = build_exact_czech_segments(cz, en)
+            self.log("České SRT bez VTT: používám český překlad i časování.")
         elif en:
-            exact_czech = False
             if en_vtt and vtt_chunks:
                 segments = build_descript_vtt_segments(en, vtt_chunks)
                 self.log(
@@ -149,40 +153,39 @@ class DubberPipeline:
             if speakers:
                 self.log("Descript: nalezeni mluvčí: " + ", ".join(speakers) +
                          ". Hlasové profily přiřaďte ve scénáři před exportem.")
-            self.log(
-                "České SRT není zadáno – z anglického podkladu vytvářím český překlad."
-            )
+            self.log("České SRT není zadáno – překládám anglický podklad do češtiny.")
         else:
-            raise ValueError(
-                "Zadejte české SRT, nebo anglické Descript VTT / SRT."
-            )
+            raise ValueError("Zadejte české SRT, nebo anglické Descript VTT / SRT.")
 
         transcript_en = read_transcript(transcript_en_path)
         transcript_cz = read_transcript(transcript_cz_path)
 
         self.progress(8)
-        if exact_czech:
-            self.log(
-                f"Připraveno {len(segments)} českých úseků. OpenAI se pro hlas nepoužívá. "
-                + (
-                    "Dabingová adaptace textu podle skutečné XTTS délky je zapnutá."
-                    if self.adapt_czech_timing and self.ai is not None
-                    else "Text z CZ SRT zůstává beze změny."
-                )
+        if has_czech_draft:
+            if ai_polish_translation:
+                if self.ai is None:
+                    raise ValueError("AI vylepšení českého překladu vyžaduje OpenAI API klíč.")
+                self.log("OpenAI: vylepšuji existující český překlad podle anglického kontextu.")
+                self.ai.polish_segments(segments, transcript_en, transcript_cz,
+                                        log=self.log)
+            else:
+                self.log("AI vylepšení překladu vypnuto – český text ponechán jako návrh.")
+            voice_instruction = (
+                "Local XTTS-v2 voice profile; exact Czech subtitle text."
+                if not en_vtt and not ai_polish_translation
+                else "Czech dubbing from existing Czech subtitle translation."
             )
-            voice_instruction = "Local XTTS-v2 voice profile; exact Czech subtitle text."
             self.progress(25)
         else:
             if self.ai is None:
                 raise ValueError(
-                    "Pro překlad z EN SRT do češtiny je potřeba OpenAI API key. "
-                    "Pokud dodáte CZ SRT, OpenAI není pro dabing potřeba."
+                    "Pro překlad z EN do češtiny je potřeba OpenAI API key. "
+                    "Pokud dodáte CZ SRT, automatický překlad není potřeba."
                 )
-            self.log(
-                f"Připraveno {len(segments)} anglických úseků. Překládám do češtiny přes OpenAI…"
-            )
-            self.ai.polish_segments(segments, transcript_en, transcript_cz, log=self.log)
-            voice_instruction = "Local XTTS-v2 voice profile; Czech translation prepared by OpenAI."
+            self.log("OpenAI: vytvářím český překlad anglického podkladu…")
+            self.ai.polish_segments(segments, transcript_en, transcript_cz,
+                                    log=self.log)
+            voice_instruction = "Local voice profile; Czech translation prepared by OpenAI."
             self.progress(25)
 
         if self.ai is not None and self.ai_directing:
