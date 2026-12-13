@@ -189,7 +189,9 @@ class Worker(QObject):
                     raise ValueError("Hromadná AI revize vyžaduje OpenAI API klíč.")
                 updated = pipe.ai.revise_full_scenario(
                     [DubbingSegment(**item) for item in self.segment_dicts],
-                    p["global_review_instruction"], log=self._reading_log
+                    p["global_review_instruction"], log=self._reading_log,
+                    checkpoint=Path(p["output_dir"])/"ai_revision_checkpoint.json",
+                    check_cancel=pipe._check_cancel,
                 )
                 if self.cancel_event.is_set():
                     raise GenerationCancelled("AI revize byla přerušena.")
@@ -1896,10 +1898,15 @@ class MainWindow(QMainWindow):
         if not p["api_key"]:
             QMessageBox.warning(self, APP_NAME, "AI revize vyžaduje nastavený OpenAI API klíč.")
             return
+        if not p.get("output_dir"):
+            QMessageBox.warning(self, APP_NAME, "Nejdřív nastavte výstupní složku pro checkpoint a zálohu.")
+            return
         answer = QMessageBox.question(
             self, APP_NAME,
             f"Poslat všech {len(self.segments)} replik OpenAI s jednou instrukcí?\\n"
             "Původní scénář se při úspěchu uloží do Output/scenario_history. "
+            "Dokončené dávky se ukládají do Output/ai_revision_checkpoint.json. "
+            "Při stejné instrukci a scénáři lze pokračovat. "
             "Časování a hlasy zůstanou beze změny. Nový text je nutné znovu potvrdit."
         )
         if answer != QMessageBox.StandardButton.Yes:
@@ -3391,7 +3398,10 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             APP_NAME,
-            "Dávka byla přerušena. Již vygenerované dialogy zůstaly v cache.",
+            ("AI revize byla přerušena. Původní scénář zůstává zachován; "
+             "dokončené dávky jsou v checkpointu."
+             if self.worker is not None and self.worker.mode == "rewrite_all"
+             else "Dávka byla přerušena. Již vygenerované dialogy zůstaly v cache."),
         )
 
     @Slot()

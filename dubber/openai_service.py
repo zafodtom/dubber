@@ -232,6 +232,7 @@ Segments to rewrite:
 
     def revise_full_scenario(
         self, segments: list[DubbingSegment], instruction: str, log=None,
+        *, checkpoint=None, check_cancel=None,
     ) -> list[DubbingSegment]:
         """Rewrite complete Czech scenario with one global instruction.
 
@@ -240,6 +241,7 @@ Segments to rewrite:
         """
         from dataclasses import replace
         log = log or (lambda _: None)
+        check_cancel = check_cancel or (lambda: None)
         instruction = instruction.strip()
         if not instruction:
             raise ValueError("Zadejte společnou instrukci k opravě překladu.")
@@ -254,7 +256,19 @@ Segments to rewrite:
         # Compact overview shared by every batch for continuity; do not rely
         # only on a local window for e.g. grammatical gender consistency.
         overview = json.dumps(context, ensure_ascii=False)[:23000]
-        for offset in range(0, len(working), 8):
+        identity = fingerprint(["global-revision-v1", self.text_model, instruction,
+                                [(s.id, s.start, s.end, s.speaker, s.voice_profile,
+                                  s.source_text, s.czech_text) for s in segments]])
+        saved = read_rows(checkpoint, identity)
+        if len(saved) > len(working) or (len(saved) != len(working) and len(saved) % 8):
+            raise OpenAIResponseError("Neplatný checkpoint globální AI revize.")
+        if saved:
+            mapped = self._validated_text_rows({"segments": saved}, working[:len(saved)])
+            for seg in working[:len(saved)]:
+                seg.czech_text = mapped[seg.id]["text"].strip()
+            log(f"AI revize: obnoveno {len(saved)}/{len(working)} replik z checkpointu.")
+        for offset in range(len(saved), len(working), 8):
+            check_cancel()
             batch = working[offset:offset+8]
             surrounding = context[max(0, offset-4):min(len(context), offset+12)]
             payload = [
@@ -284,17 +298,49 @@ Segments to rewrite:
             )
             log(f"AI revize celého scénáře: dávka {offset//8+1}/{(len(working)+7)//8}")
             try:
-                data = self._response_json(self.client.responses.create(
-                    model=self.text_model, input=prompt))
+                response = self.client.responses.create(
+                    model=self.text_model, input=prompt,
+                    text={"format": {
+                        "type": "json_schema",
+                        "name": "scenario_revision",
+                        "strict": True,
+                        "schema": {
+                            "type": "object",
+                            "properties": {"segments": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": {"type": "string"},
+                                        "text": {"type": "string"},
+                                    },
+                                    "required": ["id", "text"],
+                                    "additionalProperties": False,
+                                },
+                            }},
+                            "required": ["segments"],
+                            "additionalProperties": False,
+                        },
+                    }},
+                )
+                data = self._response_json(response)
                 mapped = self._validated_text_rows(data, batch)
             except (OpenAIResponseError, APIError) as exc:
                 reason = str(exc) if isinstance(exc, OpenAIResponseError) else type(exc).__name__
                 raise OpenAIResponseError(
                     f"AI revize: dávka {offset//8+1}/{(len(working)+7)//8} selhala "
-                    f"({reason}); původní texty zůstaly zachované."
+                    f"({reason}); původní texty zůstaly zachované. "
+                    + (f"Checkpoint: {len(saved)}/{len(working)} replik; "
+                       "při stejném scénáři, modelu a instrukci lze pokračovat."
+                       if checkpoint is not None else "Dávky nebyly uloženy na disk.")
                 ) from exc
+            accepted = saved + [{"id": seg.id, "text": mapped[seg.id]["text"].strip()}
+                                for seg in batch]
+            write_rows(checkpoint, identity, accepted)
+            saved = accepted
             for seg in batch:
                 seg.czech_text = mapped[seg.id]["text"].strip()
+        check_cancel()
         return working
 
     def translate_reading_subtitles(self, cues, log=None):
