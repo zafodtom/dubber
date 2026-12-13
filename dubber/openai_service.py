@@ -3,9 +3,16 @@ from __future__ import annotations
 import json
 import re
 
-from openai import OpenAI
+from openai import APIError, OpenAI
 
 from .models import DubbingSegment
+from typing import Callable
+
+LogFn = Callable[[str], None]
+
+
+class OpenAIResponseError(ValueError):
+    """The API returned no usable structured result; never include dialogue in logs."""
 
 
 class OpenAIService:
@@ -32,6 +39,39 @@ class OpenAIService:
             if start >= 0 and end > start:
                 return json.loads(text[start:end + 1])
             raise
+
+    @classmethod
+    def _response_json(cls, response) -> dict:
+        for output in getattr(response, "output", None) or []:
+            for part in getattr(output, "content", None) or []:
+                if getattr(part, "type", None) == "refusal":
+                    raise OpenAIResponseError("Model odmítl zpracovat požadavek.")
+        status = getattr(response, "status", None)
+        if status not in (None, "completed"):
+            raise OpenAIResponseError("OpenAI nedokončila odpověď.")
+        text = getattr(response, "output_text", None)
+        if not isinstance(text, str) or not text.strip():
+            raise OpenAIResponseError("OpenAI vrátila prázdnou textovou odpověď.")
+        try:
+            data = cls._json(text)
+        except (ValueError, TypeError) as exc:
+            raise OpenAIResponseError("OpenAI nevrátila platný JSON.") from exc
+        if not isinstance(data, dict):
+            raise OpenAIResponseError("OpenAI nevrátila očekávaný JSON objekt.")
+        return data
+
+    @staticmethod
+    def _validated_text_rows(data, batch):
+        items = data.get("segments")
+        if (not isinstance(items, list) or len(items) != len(batch)
+                or any(not isinstance(item, dict) for item in items)):
+            raise OpenAIResponseError("AI nevrátila úplný scénář.")
+        mapped = {str(item.get("id")): item for item in items}
+        if (len(mapped) != len(batch) or set(mapped) != {seg.id for seg in batch}
+                or any(not isinstance(item.get("text"), str) or not item["text"].strip()
+                       for item in mapped.values())):
+            raise OpenAIResponseError("AI vrátila chybějící, duplicitní nebo prázdné repliky.")
+        return mapped
 
     def analyze_voice(self, transcript_en: str, transcript_cz: str, segments: list[DubbingSegment]) -> str:
         source_excerpt = "\n".join(s.source_text for s in segments[:24] if s.source_text)
@@ -79,11 +119,13 @@ Ending subtitle samples:
         transcript_en: str = "",
         transcript_cz: str = "",
         log: LogFn | None = None,
+        *,
+        preserve_draft_on_error: bool = False,
     ) -> list[DubbingSegment]:
         log = log or (lambda _: None)
         batches = [segments[i:i + 8] for i in range(0, len(segments), 8)]
         for bi, batch in enumerate(batches, 1):
-            batch_start = segments.index(batch[0])
+            batch_start = (bi - 1) * 8
             context_start = max(0, batch_start - 2)
             context_end = min(len(segments), batch_start + len(batch) + 2)
             local_context = [
@@ -134,12 +176,30 @@ Segments to rewrite:
 {json.dumps(payload, ensure_ascii=False)}
 """
             log(f"OpenAI: upravuji texty – dávka {bi}/{len(batches)}")
-            response = self.client.responses.create(model=self.text_model, input=prompt)
-            data = self._json(response.output_text)
-            by_id = {str(x.get("id")): x for x in data.get("segments", [])}
+            try:
+                response = self.client.responses.create(model=self.text_model, input=prompt)
+                data = self._response_json(response)
+                by_id = self._validated_text_rows(data, batch)
+            except (OpenAIResponseError, APIError) as exc:
+                reason = str(exc) if isinstance(exc, OpenAIResponseError) else type(exc).__name__
+                if not preserve_draft_on_error:
+                    raise OpenAIResponseError(
+                        f"OpenAI: dávka {bi}/{len(batches)} selhala ({reason}); "
+                        "překlad není kompletní."
+                    ) from exc
+                # Optional polish only: retain prior successful batches and the
+                # existing Czech draft for the failed and remaining batches.
+                # Do not retry an ambiguous/declined response or change its content.
+                for seg in segments[batch_start:]:
+                    seg.czech_text = seg.czech_text or seg.draft_czech
+                log(f"VAROVÁNÍ: AI korekce zastavena u dávky {bi}/{len(batches)} ({reason}). "
+                    f"Zachováno {batch_start} upravených replik; "
+                    f"zbývajících {len(segments)-batch_start} zůstává v původním českém návrhu. "
+                    "Před exportem ručně zkontrolujte scénář.")
+                return segments
             for s in batch:
-                item = by_id.get(s.id, {})
-                s.czech_text = str(item.get("text") or s.draft_czech or s.source_text).strip()
+                item = by_id[s.id]
+                s.czech_text = item["text"].strip()
                 s.delivery = str(item.get("delivery") or "").strip()
         return segments
 
@@ -196,20 +256,18 @@ Segments to rewrite:
                 json.dumps(payload, ensure_ascii=False)
             )
             log(f"AI revize celého scénáře: dávka {offset//8+1}/{(len(working)+7)//8}")
-            data = self._json(self.client.responses.create(
-                model=self.text_model, input=prompt).output_text)
-            items = data.get("segments")
-            expected = {s.id for s in batch}
-            if (not isinstance(items, list) or len(items) != len(batch)
-                    or any(not isinstance(x, dict) for x in items)):
-                raise ValueError("AI nevrátila úplný scénář; původní texty zůstaly zachované.")
-            mapped = {str(x.get("id")): x.get("text") for x in items}
-            if (set(mapped) != expected or len(mapped) != len(items)
-                    or any(not isinstance(mapped[x], str) or not mapped[x].strip()
-                           for x in expected)):
-                raise ValueError("AI vrátila chybějící nebo prázdné repliky; změny se neuložily.")
+            try:
+                data = self._response_json(self.client.responses.create(
+                    model=self.text_model, input=prompt))
+                mapped = self._validated_text_rows(data, batch)
+            except (OpenAIResponseError, APIError) as exc:
+                reason = str(exc) if isinstance(exc, OpenAIResponseError) else type(exc).__name__
+                raise OpenAIResponseError(
+                    f"AI revize: dávka {offset//8+1}/{(len(working)+7)//8} selhala "
+                    f"({reason}); původní texty zůstaly zachované."
+                ) from exc
             for seg in batch:
-                seg.czech_text = mapped[seg.id].strip()
+                seg.czech_text = mapped[seg.id]["text"].strip()
         return working
 
     def translate_reading_subtitles(self, cues, log=None):

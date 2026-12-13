@@ -167,7 +167,7 @@ class DubberPipeline:
                     raise ValueError("AI vylepšení českého překladu vyžaduje OpenAI API klíč.")
                 self.log("OpenAI: vylepšuji existující český překlad podle anglického kontextu.")
                 self.ai.polish_segments(segments, transcript_en, transcript_cz,
-                                        log=self.log)
+                                        log=self.log, preserve_draft_on_error=True)
             else:
                 self.log("AI vylepšení překladu vypnuto – český text ponechán jako návrh.")
             voice_instruction = (
