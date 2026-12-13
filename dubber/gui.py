@@ -1500,9 +1500,12 @@ class MainWindow(QMainWindow):
         self.guide_ai_polish.setChecked(False)
         self.guide_ai_polish.setToolTip(
             "Pokud chybí české SRT, AI musí překlad vytvořit vždy. "
-            "Tato volba ovládá pouze vylepšování již dodaného CZ SRT."
+            "Tato volba ovládá pouze vylepšování již dodaného CZ SRT při přípravě nového scénáře."
         )
         form.addRow("Český překlad", self.guide_ai_polish)
+        self.guide_translation_hint = QLabel("")
+        self.guide_translation_hint.setWordWrap(True)
+        form.addRow("Způsob zpracování", self.guide_translation_hint)
         self.guide_clip_btn = QPushButton("Vybrat hlas přímo z videa…")
         self.guide_clip_btn.clicked.connect(self._guide_voice_clip)
         form.addRow("", self.guide_clip_btn)
@@ -1667,6 +1670,19 @@ class MainWindow(QMainWindow):
                   ("CZ SRT",self.cz_srt),("EN přepis",self.tr_en),("CZ přepis",self.tr_cz))
         self.guide_inputs.setText("\n".join(f"{name}: {Path(field.text()).name if field.text() else '—'}" for name,field in fields)
                                   + "\nOutput: " + self.output.text())
+        if self.cz_srt.text() and self.en_vtt.text():
+            self.guide_translation_hint.setText(
+                "Český text = CZ SRT; časování = EN VTT. "
+                "Při rozdílném dělení vět je párování předběžné a vyžaduje kontrolu."
+            )
+        elif self.cz_srt.text():
+            self.guide_translation_hint.setText(
+                "Český text i časování = CZ SRT (není dostupné VTT)."
+            )
+        else:
+            self.guide_translation_hint.setText(
+                "Chybí české SRT: OpenAI vytvoří český překlad anglického podkladu."
+            )
         self._wizard_refresh()
 
     def _guide_voice_changed(self, name):
