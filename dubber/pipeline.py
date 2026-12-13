@@ -36,6 +36,7 @@ from .media import (
 )
 from .models import DubbingSegment
 from .subtitle_alignment import apply_czech_translation
+from .semantic_alignment import align_czech_semantically
 from .openai_service import OpenAIService
 from .subtitles import (
     build_descript_vtt_segments, build_exact_czech_segments, build_groups,
@@ -110,6 +111,8 @@ class DubberPipeline:
         transcript_cz_path: str | None,
         en_vtt: str | None = None,
         ai_polish_translation: bool = False,
+        alignment_method: str = "local",
+        output_dir: str | None = None,
     ) -> tuple[list[DubbingSegment], str]:
         self.progress(2)
         vtt_chunks = []
@@ -126,16 +129,24 @@ class DubberPipeline:
         has_czech_draft = bool(cz)
         if cz and en_vtt and vtt_chunks:
             segments = build_descript_vtt_segments(en, vtt_chunks)
-            segments = apply_czech_translation(cz, segments)
-            self.log(
-                "České SRT: převzat pouze překlad, časování i hranice replik "
-                "pocházejí výhradně z Descript VTT."
-            )
             self.log(
                 f"VTT: {len(en)} zobrazovacích bloků → {len(segments)} dabingových replik. "
-                "Český návrh přiřazen podle pořadí slov a interpunkce, "
-                "nikoli podle časů CZ SRT. Před exportem zkontrolujte významové přiřazení."
+                "České SRT je pouze zdroj překladu."
             )
+            if alignment_method == "ai":
+                if self.ai is None:
+                    raise ValueError("Významové párování vyžaduje OpenAI API klíč.")
+                segments = align_czech_semantically(
+                    cz, segments, self.ai,
+                    checkpoint=Path(output_dir)/"ai_alignment_checkpoint.json" if output_dir else None,
+                    log=self.log, check_cancel=self._check_cancel, progress=self.progress,
+                )
+            elif alignment_method == "local":
+                segments = apply_czech_translation(cz, segments)
+                self.log("Lokální párování podle pořadí slov a interpunkce. "
+                         "Před exportem zkontrolujte významové přiřazení.")
+            else:
+                raise ValueError("Neznámá metoda párování.")
         elif cz:
             segments = build_exact_czech_segments(cz, en)
             self.log("České SRT bez VTT: používám český překlad i časování.")
@@ -167,7 +178,9 @@ class DubberPipeline:
                     raise ValueError("AI vylepšení českého překladu vyžaduje OpenAI API klíč.")
                 self.log("OpenAI: vylepšuji existující český překlad podle anglického kontextu.")
                 self.ai.polish_segments(segments, transcript_en, transcript_cz,
-                                        log=self.log, preserve_draft_on_error=True)
+                                        log=self.log, preserve_draft_on_error=True,
+                                        checkpoint=Path(output_dir)/"ai_polish_checkpoint.json" if output_dir else None,
+                                        check_cancel=self._check_cancel)
             else:
                 self.log("AI vylepšení překladu vypnuto – český text ponechán jako návrh.")
             voice_instruction = (

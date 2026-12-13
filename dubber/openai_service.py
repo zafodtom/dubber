@@ -8,6 +8,8 @@ from openai import APIError, OpenAI
 from .models import DubbingSegment
 from typing import Callable
 
+from .ai_checkpoint import fingerprint, read_rows, write_rows
+
 LogFn = Callable[[str], None]
 
 
@@ -121,11 +123,29 @@ Ending subtitle samples:
         log: LogFn | None = None,
         *,
         preserve_draft_on_error: bool = False,
+        checkpoint=None,
+        check_cancel=None,
     ) -> list[DubbingSegment]:
         log = log or (lambda _: None)
+        check_cancel = check_cancel or (lambda: None)
+        identity = fingerprint(["polish-v1", self.text_model, transcript_en, transcript_cz,
+                                [(s.id,s.start,s.end,s.speaker,s.source_text,s.draft_czech)
+                                 for s in segments]])
+        saved = read_rows(checkpoint, identity)
+        if len(saved) > len(segments) or (len(saved) != len(segments) and len(saved)%8):
+            raise OpenAIResponseError("Neplatný checkpoint AI korekce.")
+        if saved:
+            mapped = self._validated_text_rows({"segments": saved}, segments[:len(saved)])
+            for seg in segments[:len(saved)]:
+                seg.czech_text = mapped[seg.id]["text"].strip()
+                seg.delivery = str(mapped[seg.id].get("delivery") or "").strip()
+            log(f"AI korekce: obnoveno {len(saved)}/{len(segments)} replik.")
         batches = [segments[i:i + 8] for i in range(0, len(segments), 8)]
         for bi, batch in enumerate(batches, 1):
             batch_start = (bi - 1) * 8
+            if batch_start < len(saved):
+                continue
+            check_cancel()
             context_start = max(0, batch_start - 2)
             context_end = min(len(segments), batch_start + len(batch) + 2)
             local_context = [
@@ -192,15 +212,22 @@ Segments to rewrite:
                 # Do not retry an ambiguous/declined response or change its content.
                 for seg in segments[batch_start:]:
                     seg.czech_text = seg.czech_text or seg.draft_czech
+                    seg.timing_warning = (seg.timing_warning + " " if seg.timing_warning else "") + "AI korekce nedokončena."
                 log(f"VAROVÁNÍ: AI korekce zastavena u dávky {bi}/{len(batches)} ({reason}). "
                     f"Zachováno {batch_start} upravených replik; "
                     f"zbývajících {len(segments)-batch_start} zůstává v původním českém návrhu. "
                     "Před exportem ručně zkontrolujte scénář.")
                 return segments
+            accepted = saved + [{"id": s.id, "text": by_id[s.id]["text"].strip(),
+                                 "delivery": str(by_id[s.id].get("delivery") or "").strip()}
+                                for s in batch]
+            write_rows(checkpoint, identity, accepted)
+            saved = accepted
             for s in batch:
                 item = by_id[s.id]
                 s.czech_text = item["text"].strip()
                 s.delivery = str(item.get("delivery") or "").strip()
+        check_cancel()
         return segments
 
     def revise_full_scenario(

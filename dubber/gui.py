@@ -210,6 +210,8 @@ class Worker(QObject):
                     p.get("transcript_cz") or None,
                     en_vtt=p.get("en_vtt") or None,
                     ai_polish_translation=bool(p.get("ai_polish_translation", False)),
+                    alignment_method=p.get("alignment_method", "local"),
+                    output_dir=p.get("output_dir") or None,
                 )
                 if self.mode == "prepare":
                     if p.get("guided"):
@@ -1501,6 +1503,14 @@ class MainWindow(QMainWindow):
         self.guide_voice = QComboBox()
         self.guide_voice.currentTextChanged.connect(self._guide_voice_changed)
         form.addRow("Hlas", self.guide_voice)
+        self.guide_alignment = QComboBox()
+        self.guide_alignment.addItem("Významové párování pomocí AI (doporučeno)", "ai")
+        self.guide_alignment.addItem("Lokální párování podle textu a interpunkce", "local")
+        self.guide_alignment.setToolTip(
+            "Pouze při kombinaci EN VTT + CZ SRT. AI vybere hranice existujícího českého textu; "
+            "nepřepisuje překlad. Výsledky dávek se ukládají do Output."
+        )
+        form.addRow("Přiřazení překladu", self.guide_alignment)
         self.guide_ai_polish = QCheckBox(
             "Vylepšit existující český překlad přes OpenAI (jinak použít původní znění)"
         )
@@ -1520,6 +1530,9 @@ class MainWindow(QMainWindow):
         self.guide_prepare_btn = QPushButton("2. Připravit český scénář")
         self.guide_prepare_btn.clicked.connect(self._guide_prepare)
         lay.addWidget(self.guide_prepare_btn)
+        self.guide_reprepare_btn = QPushButton("Připravit nový scénář / pokračovat v AI párování…")
+        self.guide_reprepare_btn.clicked.connect(lambda: self._guide_prepare(force=True))
+        lay.addWidget(self.guide_reprepare_btn)
         self.guide_review_btn = QPushButton("3. Zkontrolovat a upravit český scénář")
         self.guide_review_btn.clicked.connect(self._guide_open_review)
         lay.addWidget(self.guide_review_btn)
@@ -1624,6 +1637,12 @@ class MainWindow(QMainWindow):
         }
         self.wizard_next_btn.setText(labels[stage])
         self.wizard_next_btn.setEnabled(not self._wizard_busy and self.thread is None and not self.queue_active)
+        if hasattr(self, "guide_reprepare_btn"):
+            self.guide_reprepare_btn.setVisible(stage != "project")
+            self.guide_reprepare_btn.setEnabled(not self._wizard_busy and not self.queue_active)
+        if hasattr(self, "guide_alignment"):
+            self.guide_alignment.setEnabled(bool(self.cz_srt.text() and self.en_vtt.text())
+                                            and not self._wizard_busy)
         if hasattr(self, "guide_kaggle_btn"):
             cloud_step = stage == "import"
             for item in (self.guide_kaggle_btn, self.guide_folder_btn, self.guide_wait):
@@ -1680,7 +1699,7 @@ class MainWindow(QMainWindow):
         if self.cz_srt.text() and self.en_vtt.text():
             self.guide_translation_hint.setText(
                 "Český text = CZ SRT; časování = EN VTT. "
-                "Při rozdílném dělení vět je párování předběžné a vyžaduje kontrolu."
+                "Párování a volitelná AI úprava jsou oddělené; výsledek vždy zkontrolujte."
             )
         elif self.cz_srt.text():
             self.guide_translation_hint.setText(
@@ -1915,15 +1934,27 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, APP_NAME, str(exc))
 
-    def _guide_prepare(self):
+    def _guide_prepare(self, force=False):
         try:
             p = self._guide_params()
             if not self._validate_params(p, "prepare"):
                 return
             state = load_checkpoint(p)
-            if self.segments and self._guide_ready and state:
+            if self.segments and self._guide_ready and state and not force:
                 self._guide_open_review()
                 return
+            if force and self.segments:
+                if QMessageBox.question(self, APP_NAME,
+                    "Připravit scénář znovu? Současné texty se zazálohují. "
+                    "Shodné dokončené AI dávky se obnoví z checkpointu. "
+                    "Nový scénář je nutné znovu potvrdit."
+                ) != QMessageBox.StandardButton.Yes:
+                    return
+                history = Path(p["output_dir"]) / "scenario_history"
+                history.mkdir(parents=True, exist_ok=True)
+                write_scenario(history / ("before_reprepare_" +
+                    datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".json"),
+                    p["video"], self._table_to_segments())
             self._guide_review_digest = ""
             self._guide_review_status_update()
             self._guide_ready = False
@@ -2353,6 +2384,8 @@ class MainWindow(QMainWindow):
         self.xtts_compact_pauses.setChecked(bool(data.get("xtts_compact_pauses", True)))
         self._saved_xtts_profile = data.get("xtts_profile", "")
         self.guide_ai_polish.setChecked(bool(data.get("ai_polish_translation", False)))
+        index = self.guide_alignment.findData(data.get("alignment_method", "ai"))
+        self.guide_alignment.setCurrentIndex(max(0, index))
         self.loudness_match.setChecked(bool(data.get("loudness_match", True)))
         self.loudness_offset_lu.setValue(float(data.get("loudness_offset_lu", 0.0)))
 
@@ -2379,6 +2412,7 @@ class MainWindow(QMainWindow):
             "adapt_czech_timing": self.adapt_czech_timing.isChecked(),
             "ai_directing": self.ai_directing.isChecked(),
             "ai_polish_translation": self.guide_ai_polish.isChecked(),
+            "alignment_method": self.guide_alignment.currentData() or "ai",
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "tts_provider": self.tts_provider.currentData() or "xtts",
@@ -2423,6 +2457,7 @@ class MainWindow(QMainWindow):
             "adapt_czech_timing": self.adapt_czech_timing.isChecked(),
             "ai_directing": self.ai_directing.isChecked(),
             "ai_polish_translation": self.guide_ai_polish.isChecked(),
+            "alignment_method": self.guide_alignment.currentData() or "ai",
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "tts_provider": self.tts_provider.currentData() or "xtts",
@@ -2450,6 +2485,9 @@ class MainWindow(QMainWindow):
             if not p.get("cz_srt") and (p.get("en_vtt") or p.get("en_srt")) and not p.get("api_key"):
                 required.append(("OpenAI API key pro EN→CZ překlad", str(p.get("api_key") or "")))
 
+        if (mode in {"prepare", "full"} and p.get("cz_srt") and p.get("en_vtt")
+                and p.get("alignment_method") == "ai" and not p.get("api_key")):
+            required.append(("OpenAI API key pro významové párování (nebo zvolte lokální)", ""))
         if mode in {"prepare", "full"} and p.get("cz_srt") and p.get("ai_polish_translation") and not p.get("api_key"):
             required.append(("OpenAI API key pro volitelné vylepšení CZ překladu", ""))
         if mode == "repair" and not p.get("api_key"):
@@ -3398,7 +3436,8 @@ class MainWindow(QMainWindow):
             self.cloud_export_btn, self.cloud_import_btn, self.project_open_btn,
             self.guide_project_btn, self.guide_clip_btn, self.guide_prepare_btn,
             self.guide_review_btn, self.guide_approve_btn, self.guide_import_btn, self.guide_finish_btn, self.guide_voice,
-            self.guide_ai_polish, self.scenario_ai_revise_btn, self.scenario_ai_undo_btn,
+            self.guide_ai_polish, self.guide_alignment, self.guide_reprepare_btn,
+            self.scenario_ai_revise_btn, self.scenario_ai_undo_btn,
             self.scenario_ai_instruction,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
             self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
