@@ -757,3 +757,19 @@ def test_descript_speaker_selection_is_editable_and_persisted(tmp_path, monkeypa
     window.deleteLater()
     app.processEvents()
     app.quit()
+
+
+def test_wizard_ai_polish_checkbox_has_explicit_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    assert window.guide_ai_polish.isChecked() is False
+    assert window._params()["ai_polish_translation"] is False
+    window.guide_ai_polish.setChecked(True)
+    assert window._params()["ai_polish_translation"] is True
+    assert window.scenario_ai_revise_btn.text().startswith("Přepracovat")
+    window.close()
+    window.deleteLater()
+    app.processEvents()
+    app.quit()
