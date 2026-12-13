@@ -3134,7 +3134,13 @@ class MainWindow(QMainWindow):
                 previous = history / (
                     "before_ai_revision_" + _dt.now().strftime("%Y%m%d_%H%M%S_%f") + ".json"
                 )
-                write_scenario(previous, self.video.text(), self._table_to_segments())
+                try:
+                    write_scenario(previous, self.video.text(), self._table_to_segments())
+                except (OSError, ValueError, KeyError) as exc:
+                    self._ai_revise_pending = False
+                    QMessageBox.warning(self, APP_NAME,
+                        f"Nelze zálohovat původní scénář, proto nové texty nebyly použity: {exc}")
+                    return
                 self._log(f"AI revize: předchozí scénář zálohován do {previous}")
             self._fill_table(list(segments))
             if self._ai_revise_pending:
@@ -3309,6 +3315,10 @@ class MainWindow(QMainWindow):
         self._queue_refresh_table()
         if guided_action:
             self.tabs.setCurrentWidget(self.guide_tab)
+            if guided_action == "rewrite_all":
+                self.tabs.setCurrentWidget(self.script_tab)
+                self.guide_status.setText("AI revize hotová – zkontrolujte změny a znovu potvrďte scénář.")
+                return
             if guided_action == "prepare":
                 self.guide_status.setText("Překlad hotový – zkontrolujte české repliky a potvrďte scénář.")
                 return
