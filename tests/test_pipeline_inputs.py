@@ -147,7 +147,7 @@ def test_prepare_prefers_descript_vtt_over_english_srt(tmp_path: Path, monkeypat
     assert all("display SRT" not in seg.source_text for seg in segments)
 
 
-def test_czech_srt_stays_authoritative_with_vtt(tmp_path: Path) -> None:
+def test_czech_translation_is_preserved_but_vtt_is_timing_authority(tmp_path: Path) -> None:
     cz = tmp_path / "cz.srt"
     cz.write_text(
         "1\n00:00:02,000 --> 00:00:05,000\nPřesná česká věta.\n",
@@ -169,8 +169,10 @@ def test_czech_srt_stays_authoritative_with_vtt(tmp_path: Path) -> None:
     )
     assert len(segments) == 1
     assert segments[0].czech_text == "Přesná česká věta."
-    assert segments[0].locked_text is True
+    assert segments[0].locked_text is False  # remapped onto VTT, editable draft
     assert segments[0].source_text == "Hello there."
+    assert segments[0].start == pytest.approx(2.0)
+    assert segments[0].end == pytest.approx(5.0)
 
 
 def test_delivery_pace_factor_is_bounded_and_ignores_invalid_notes() -> None:
