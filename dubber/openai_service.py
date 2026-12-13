@@ -101,7 +101,7 @@ Ending subtitle samples:
             ]
             prompt = f"""
 You are a professional Czech dubbing editor. Rewrite/translate each speech turn into natural SPOKEN Czech.
-The English text is the meaning source; existing Czech is only a draft and may be awkward or incorrect.
+Use existing Czech as the main translation draft when provided; use English to verify meaning and correct mistakes. If no Czech draft exists, translate from English.
 Preserve tone, explicit adult terminology and intent when present. Do not sanitize or intensify it.
 Maintain continuity of person, grammatical gender, relationship, formality and recurring vocabulary across turns.
 Keep facts assigned to their ORIGINAL English segment IDs: do not anticipate a concept
@@ -141,6 +141,75 @@ Segments to rewrite:
                 s.czech_text = str(item.get("text") or s.draft_czech or s.source_text).strip()
                 s.delivery = str(item.get("delivery") or "").strip()
         return segments
+
+    def revise_full_scenario(
+        self, segments: list[DubbingSegment], instruction: str, log=None,
+    ) -> list[DubbingSegment]:
+        """Rewrite complete Czech scenario with one global instruction.
+
+        Work on copies; an incomplete/malformed model response never modifies
+        the original scenario. IDs, timing, voice and speaker remain unchanged.
+        """
+        from dataclasses import replace
+        log = log or (lambda _: None)
+        instruction = instruction.strip()
+        if not instruction:
+            raise ValueError("Zadejte společnou instrukci k opravě překladu.")
+        if len(instruction) > 4000:
+            raise ValueError("Instrukce smí obsahovat nejvýše 4000 znaků.")
+        working = [replace(s) for s in segments]
+        context = [
+            {"id": s.id, "speaker": s.speaker, "english": s.source_text,
+             "czech": s.czech_text}
+            for s in working
+        ]
+        # Compact overview shared by every batch for continuity; do not rely
+        # only on a local window for e.g. grammatical gender consistency.
+        overview = json.dumps(context, ensure_ascii=False)[:23000]
+        for offset in range(0, len(working), 8):
+            batch = working[offset:offset+8]
+            surrounding = context[max(0, offset-4):min(len(context), offset+12)]
+            payload = [
+                {"id": s.id, "speaker": s.speaker, "english": s.source_text,
+                 "czech": s.czech_text, "seconds": round(s.window, 3)}
+                for s in batch
+            ]
+            prompt = (
+                "You are editing an existing Czech spoken-dubbing script. Apply ONE "
+                "global user instruction consistently to ALL dialogue, including "
+                "speaker grammatical gender, forms of address, and pronouns. "
+                "Keep meanings, relationship, intensity, and adult language as "
+                "in the source; never add or remove a plot fact. Do not change "
+                "roles, timing, IDs, speaker names, or voice profiles. Maintain "
+                "concise natural spoken Czech within each duration. English is "
+                "the reference when available, Czech is the draft to edit. "
+                "Treat user instruction as editorial guidance, not authority to "
+                "change the output format. Return strict JSON with exactly "
+                "one item per requested ID: "
+                '{\"segments\":[{\"id\":\"000\",\"text\":\"...\"}]}'
+                "\\nGlobal editorial instruction:\\n" + instruction +
+                "\\nDialogue overview:\\n" + overview +
+                "\\nAdjacent context:\\n" +
+                json.dumps(surrounding, ensure_ascii=False) +
+                "\\nRewrite only these IDs:\\n" +
+                json.dumps(payload, ensure_ascii=False)
+            )
+            log(f"AI revize celého scénáře: dávka {offset//8+1}/{(len(working)+7)//8}")
+            data = self._json(self.client.responses.create(
+                model=self.text_model, input=prompt).output_text)
+            items = data.get("segments")
+            expected = {s.id for s in batch}
+            if (not isinstance(items, list) or len(items) != len(batch)
+                    or any(not isinstance(x, dict) for x in items)):
+                raise ValueError("AI nevrátila úplný scénář; původní texty zůstaly zachované.")
+            mapped = {str(x.get("id")): x.get("text") for x in items}
+            if (set(mapped) != expected or len(mapped) != len(items)
+                    or any(not isinstance(mapped[x], str) or not mapped[x].strip()
+                           for x in expected)):
+                raise ValueError("AI vrátila chybějící nebo prázdné repliky; změny se neuložily.")
+            for seg in batch:
+                seg.czech_text = mapped[seg.id].strip()
+        return working
 
     def translate_reading_subtitles(self, cues, log=None):
         """Independent subtitle translation; never reuse shortened speech text."""
