@@ -1,0 +1,1 @@
+Dubber CZ SRT translation-only when VTT, explicit optional AI polish, global scenario AI revision with backup and tests.
