@@ -23,6 +23,16 @@ def apply_czech_translation(czech_cues, timed_segments):
             "České titulky obsahují méně slov než počet VTT replik. "
             "Automatické rozdělení by vynechalo některé repliky; upravte podklady."
         )
+    # When segmentation is already identical, reuse every Czech cue intact.
+    # This avoids unnecessarily slicing natural sentences into random words.
+    if len(czech_cues) == len(timed_segments):
+        result = deepcopy(timed_segments)
+        for seg, cue in zip(result, czech_cues):
+            seg.draft_czech = cue.text.strip()
+            seg.czech_text = cue.text.strip()
+            seg.locked_text = False
+        return result
+
     # Word-count rather than time-based weights: the SRT timing is not trusted.
     weights = [max(1, len(s.source_text.split())) for s in timed_segments]
     result = deepcopy(timed_segments)
