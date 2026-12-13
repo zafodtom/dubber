@@ -13,6 +13,7 @@ from pathlib import Path
 from .models import DubbingSegment, seconds_to_ts
 from .scenario import make_scenario, read_scenario
 from .subtitles import parse_srt, parse_descript_vtt
+from .subtitle_alignment import apply_czech_translation
 from .tts_cache import sha256_file
 
 STATE = "guided_project.json"
@@ -134,8 +135,9 @@ def reading_cues(rows):
 def prepare_reading(params, ai, log):
     """Use original subtitle timing, not the speech-turn dubbing text."""
     out = Path(params["output_dir"])
-    en = parse_srt(params["en_srt"]) if params.get("en_srt") else (
-        parse_descript_vtt(params["en_vtt"])[0] if params.get("en_vtt") else [])
+    use_vtt = bool(params.get("en_vtt"))
+    en = (parse_descript_vtt(params["en_vtt"])[0] if use_vtt else
+          parse_srt(params["en_srt"]) if params.get("en_srt") else [])
     cz = parse_srt(params["cz_srt"]) if params.get("cz_srt") else []
     if not en:
         raise ValueError("Pro tři finální soubory je potřeba anglické SRT nebo VTT.")
@@ -144,6 +146,16 @@ def prepare_reading(params, ai, log):
             raise ValueError("Pro čtenářský překlad je potřeba OpenAI API klíč.")
         values = ai.translate_reading_subtitles(en, log=log)
         rows = [(c.start, c.end, text) for c, text in zip(en, values)]
+    elif use_vtt:
+        # Keep every VTT time; CZ SRT supplies words and order only.
+        targets = [
+            DubbingSegment(id=f"{i:03d}", start=c.start, end=c.end,
+                           source_text=c.text, speaker=c.speaker)
+            for i, c in enumerate(en)
+        ]
+        aligned = apply_czech_translation(cz, targets)
+        rows = [(s.start, s.end, s.czech_text) for s in aligned]
+        log("Čtenářské titulky: čeština ze SRT, časování výhradně z VTT; zkontrolujte párování.")
     else:
         rows = [(c.start, c.end, c.text) for c in cz]
     write_cues(out / ORIGINAL, [(c.start, c.end, c.text) for c in en])
