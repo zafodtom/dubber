@@ -87,12 +87,13 @@ Ending subtitle samples:
             context_start = max(0, batch_start - 2)
             context_end = min(len(segments), batch_start + len(batch) + 2)
             local_context = [
-                {"id": s.id, "english": s.source_text, "draft_czech": s.draft_czech}
+                {"id": s.id, "speaker": s.speaker, "english": s.source_text, "draft_czech": s.draft_czech}
                 for s in segments[context_start:context_end]
             ]
             payload = [
                 {
                     "id": s.id,
+                    "speaker": s.speaker,
                     "seconds": round(s.window, 3),
                     "english": s.source_text,
                     "existing_czech": s.draft_czech,
@@ -103,7 +104,7 @@ Ending subtitle samples:
 You are a professional Czech dubbing editor. Rewrite/translate each speech turn into natural SPOKEN Czech.
 Use existing Czech as the main translation draft when provided; use English to verify meaning and correct mistakes. If no Czech draft exists, translate from English.
 Preserve tone, explicit adult terminology and intent when present. Do not sanitize or intensify it.
-Maintain continuity of person, grammatical gender, relationship, formality and recurring vocabulary across turns.
+Maintain continuity of person, grammatical gender, relationship, formality and recurring vocabulary across turns. Speaker labels are stable identities for the dialogue and must be respected when available; infer grammatical gender from scene context, not blindly from the label.
 Keep facts assigned to their ORIGINAL English segment IDs: do not anticipate a concept
 from the following English segment or repeat a concept that belongs to another segment.
 When the English source ends mid-thought, preserve that continuation into the next
