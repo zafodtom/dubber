@@ -59,7 +59,7 @@ def test_resume_after_failed_second_batch(tmp_path):
     with pytest.raises(OpenAIResponseError,match="Dokončeno 24/25"):
         align_czech_semantically(cues,segs,ai,checkpoint=path)
     assert len(json.loads(path.read_text())["rows"])==24
-    ai2,calls2=service([reply(rows(24,25))])
+    ai2,calls2=service([reply([{"id":"24","end":2,"review":False}])])
     result=align_czech_semantically(cues,segs,ai2,checkpoint=path)
     assert len(calls2)==1
     assert " ".join(s.czech_text for s in result)==cues[0].text
@@ -73,7 +73,7 @@ def test_resume_after_failed_second_batch(tmp_path):
 ])
 def test_bad_boundaries_rejected(tmp_path,bad):
     cues,segs=inputs()
-    ai,_=service([reply(bad)])
+    ai,_=service([reply(bad),reply(bad)])
     path=tmp_path/"alignment.json"
     with pytest.raises(OpenAIResponseError):
         align_czech_semantically(cues,segs,ai,checkpoint=path)
@@ -117,3 +117,48 @@ def test_polish_resume_keeps_verified_batches(tmp_path):
     result=ai2.polish_segments(fresh,checkpoint=path,preserve_draft_on_error=True)
     assert len(calls)==1
     assert [s.czech_text for s in result]==[f"Nový {i}" for i in range(9)]
+
+def test_invalid_numeric_boundary_retries_once_and_accepts_corrected_batch(tmp_path):
+    cues,segs=inputs()
+    bad=[{"id":"0","end":0,"review":False},{"id":"1","end":4,"review":False}]
+    ai,calls=service([reply(bad),reply(rows(0,2))])
+    result=align_czech_semantically(cues,segs,ai,checkpoint=tmp_path/"a.json")
+    assert len(calls)==2
+    assert "FORMAT CORRECTION" in calls[1]["input"]
+    assert " ".join(s.czech_text for s in result)==cues[0].text
+
+
+def test_second_invalid_numeric_boundary_preserves_absolute_checkpoint(tmp_path):
+    cues,segs=inputs(25)
+    path=tmp_path/"a.json"
+    bad=reply([{"id":"24","end":50,"review":False}])
+    ai,calls=service([reply(rows(0,24)),bad,bad])
+    with pytest.raises(OpenAIResponseError,match="Dokončeno 24/25"):
+        align_czech_semantically(cues,segs,ai,checkpoint=path)
+    assert len(calls)==3
+    assert json.loads(path.read_text())["rows"][-1]["end"]==48
+
+
+def test_refusal_after_numeric_correction_is_not_retried(tmp_path):
+    cues,segs=inputs()
+    bad=reply([{"id":"0","end":0,"review":False},{"id":"1","end":4,"review":False}])
+    refusal=SimpleNamespace(output_text="",output=[
+        SimpleNamespace(content=[SimpleNamespace(type="refusal")])])
+    ai,calls=service([bad,refusal])
+    with pytest.raises(OpenAIResponseError,match="odmítl"):
+        align_czech_semantically(cues,segs,ai,checkpoint=tmp_path/"a.json")
+    assert len(calls)==2
+
+
+def test_vtt_diagnostics_do_not_modify_boundaries():
+    from dubber.subtitles import vtt_boundary_diagnostics
+    cues = [SubtitleCue(1,0,1,"First.",speaker="A"),
+            SubtitleCue(2,1.1,2,"next",speaker="A"),
+            SubtitleCue(3,2.1,3,"continues",speaker="A"),
+            SubtitleCue(4,4,5,"gap",speaker="A"),
+            SubtitleCue(5,5,6,"different",speaker="B")]
+    log=vtt_boundary_diagnostics(cues)
+    assert "změna mluvčího 1" in log
+    assert "mezera > 0,65 s 1" in log
+    assert "konec věty 1" in log
+    assert "kandidáti ke spojení 1" in log

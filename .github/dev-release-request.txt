@@ -1,1 +1,1 @@
-Semantic Czech-to-VTT alignment with exact word coverage, input-bound atomic batch checkpoints, optional polishing resume, wizard selection and safe scenario reprepare.
+Validate batch-local alignment coordinates; bounded correction for invalid numeric JSON; preserve absolute checkpoints; VTT merge diagnostics.

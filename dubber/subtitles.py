@@ -307,3 +307,32 @@ def build_descript_vtt_segments(
                 pending = []
         append_segment(segment_start, cue.end, pending)
     return segments
+
+
+def vtt_boundary_diagnostics(cues: list[SubtitleCue]) -> str:
+    """Summarize why adjacent VTT display blocks cannot be joined.
+
+    Counts use the current merge criteria, without exposing dialogue content.
+    A longer accumulated segment may still prevent an otherwise eligible merge.
+    """
+    counts = dict(speaker=0, overlap=0, pause=0, punctuation=0, duration=0, eligible=0)
+    for left, right in zip(cues, cues[1:]):
+        gap = right.start-left.end
+        if left.speaker != right.speaker:
+            counts["speaker"] += 1
+        elif gap < 0:
+            counts["overlap"] += 1
+        elif gap > 0.65:
+            counts["pause"] += 1
+        elif _SENTENCE_END_RE.search(left.text.rstrip()):
+            counts["punctuation"] += 1
+        elif right.end-left.start > 16.0:
+            counts["duration"] += 1
+        else:
+            counts["eligible"] += 1
+    return (
+        f"VTT hranice: změna mluvčího {counts['speaker']}; "
+        f"překryv {counts['overlap']}; mezera > 0,65 s {counts['pause']}; "
+        f"konec věty {counts['punctuation']}; délka > 16 s {counts['duration']}; "
+        f"kandidáti ke spojení {counts['eligible']}."
+    )

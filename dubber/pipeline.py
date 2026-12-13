@@ -129,6 +129,8 @@ class DubberPipeline:
         has_czech_draft = bool(cz)
         if cz and en_vtt and vtt_chunks:
             segments = build_descript_vtt_segments(en, vtt_chunks)
+            from .subtitles import vtt_boundary_diagnostics
+            self.log(vtt_boundary_diagnostics(en))
             self.log(
                 f"VTT: {len(en)} zobrazovacích bloků → {len(segments)} dabingových replik. "
                 "České SRT je pouze zdroj překladu."
