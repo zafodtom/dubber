@@ -151,3 +151,33 @@ def test_speaker_metadata_survives_checkpoint_without_changing_old_digests(tmp_p
     state = load_checkpoint(p)
     assert state["segments"][0]["speaker"] == "daughter"
     assert state["reviewed_digest"] == scenario_digest(new)
+
+
+def test_reading_subtitles_use_vtt_time_with_existing_czech_text(tmp_path):
+    from dubber.guided_project import prepare_reading
+    from dubber.subtitles import parse_srt
+    vtt = tmp_path / "source.en.vtt"
+    vtt.write_text(
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:03.000\nmom: Hello.\n\n"
+        "00:00:03.000 --> 00:00:05.000\ndaughter: Goodbye.\n",
+        encoding="utf-8"
+    )
+    cz = tmp_path / "old.cs.srt"
+    cz.write_text(
+        "1\n00:01:00,000 --> 00:01:03,000\nAhoj.\n\n"
+        "2\n00:02:00,000 --> 00:02:04,000\nNa shledanou.\n",
+        encoding="utf-8"
+    )
+    out = tmp_path / "Output"
+    out.mkdir()
+    prepare_reading(
+        {"en_vtt": str(vtt), "en_srt": "", "cz_srt": str(cz),
+         "output_dir": str(out)}, None, lambda _: None)
+    produced = parse_srt(out / READING)
+    assert len(produced) == 2
+    assert [(c.start, c.end) for c in produced] == [(1, 3), (3, 5)]
+    assert [c.text for c in produced] == ["Ahoj.", "Na shledanou."]
+    original = parse_srt(out / ORIGINAL)
+    assert original[0].start == 1
+    assert original[0].text == "Hello."
