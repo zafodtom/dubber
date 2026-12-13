@@ -1,0 +1,1 @@
+Dubber CZ SRT + VTT authoritative timing, optional AI polish and global-script revision with undo. Source PR #17, final revision.
