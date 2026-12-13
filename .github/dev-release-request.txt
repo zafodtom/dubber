@@ -1,0 +1,1 @@
+Dubber CZ SRT only translation when VTT; wizard AI toggle; global AI review and reading SRT VTT timing. Fix initial CI findings.
