@@ -184,6 +184,19 @@ class Worker(QObject):
                 progress=self.progress.emit,
             )
 
+            if self.mode == "rewrite_all":
+                if pipe.ai is None:
+                    raise ValueError("Hromadná AI revize vyžaduje OpenAI API klíč.")
+                updated = pipe.ai.revise_full_scenario(
+                    [DubbingSegment(**item) for item in self.segment_dicts],
+                    p["global_review_instruction"], log=self._reading_log
+                )
+                if self.cancel_event.is_set():
+                    raise GenerationCancelled("AI revize byla přerušena.")
+                self.segments_updated.emit([asdict(seg) for seg in updated])
+                self.finished.emit({"utility": "scenario_ai_revised"})
+                return
+
             if self.mode == "reading":
                 prepare_reading(p, pipe.ai, self._reading_log)
                 self.finished.emit({"utility": "reading_ready"})
@@ -196,6 +209,7 @@ class Worker(QObject):
                     p.get("transcript_en") or None,
                     p.get("transcript_cz") or None,
                     en_vtt=p.get("en_vtt") or None,
+                    ai_polish_translation=bool(p.get("ai_polish_translation", False)),
                 )
                 if self.mode == "prepare":
                     if p.get("guided"):
@@ -366,6 +380,7 @@ class MainWindow(QMainWindow):
         self._guide_review_digest = ""
         self._guide_exported_digest = ""
         self._guide_rendered_digest = ""
+        self._ai_revise_pending = False
         self._review_video_path = ""
         self._publish_launch_pending = False
         self._review_notes = {}
@@ -846,6 +861,17 @@ class MainWindow(QMainWindow):
         self.scenario_czech.setPlaceholderText("Vyberte repliku a upravte český překlad…")
         self.scenario_czech.textChanged.connect(self._scenario_czech_edited)
         script_lay.addWidget(self.scenario_czech)
+        script_lay.addWidget(QLabel("Hromadná AI revize všech českých replik – společná instrukce:"))
+        self.scenario_ai_instruction = QPlainTextEdit()
+        self.scenario_ai_instruction.setPlaceholderText(
+            "Např.: V celém dialogu důsledně používej ženský rod pro mluvčí daughter. "
+            "Neměň význam a zachovej přirozený český přednes."
+        )
+        self.scenario_ai_instruction.setMaximumHeight(76)
+        script_lay.addWidget(self.scenario_ai_instruction)
+        self.scenario_ai_revise_btn = QPushButton("Přepracovat celý český scénář podle instrukce (AI)…")
+        self.scenario_ai_revise_btn.clicked.connect(self._rewrite_scenario_with_ai)
+        script_lay.addWidget(self.scenario_ai_revise_btn)
         self.table.currentCellChanged.connect(self._scenario_selection_changed)
 
         row_actions = QHBoxLayout()
@@ -1468,6 +1494,15 @@ class MainWindow(QMainWindow):
         self.guide_voice = QComboBox()
         self.guide_voice.currentTextChanged.connect(self._guide_voice_changed)
         form.addRow("Hlas", self.guide_voice)
+        self.guide_ai_polish = QCheckBox(
+            "Vylepšit existující český překlad přes OpenAI (jinak použít původní znění)"
+        )
+        self.guide_ai_polish.setChecked(False)
+        self.guide_ai_polish.setToolTip(
+            "Pokud chybí české SRT, AI musí překlad vytvořit vždy. "
+            "Tato volba ovládá pouze vylepšování již dodaného CZ SRT."
+        )
+        form.addRow("Český překlad", self.guide_ai_polish)
         self.guide_clip_btn = QPushButton("Vybrat hlas přímo z videa…")
         self.guide_clip_btn.clicked.connect(self._guide_voice_clip)
         form.addRow("", self.guide_clip_btn)
@@ -1765,6 +1800,33 @@ class MainWindow(QMainWindow):
                         self.scenario_czech.setPlainText(item.text())
                         self.scenario_czech.blockSignals(False)
             self._guide_draft_changed()
+
+    def _rewrite_scenario_with_ai(self):
+        if self.thread and self.thread.isRunning():
+            return
+        if not self.segments:
+            QMessageBox.information(self, APP_NAME, "Nejdřív připravte český scénář.")
+            return
+        instruction = self.scenario_ai_instruction.toPlainText().strip()
+        if not instruction:
+            QMessageBox.information(self, APP_NAME, "Zadejte společnou instrukci pro AI revizi.")
+            return
+        p = self._params()
+        if not p["api_key"]:
+            QMessageBox.warning(self, APP_NAME, "AI revize vyžaduje nastavený OpenAI API klíč.")
+            return
+        answer = QMessageBox.question(
+            self, APP_NAME,
+            f"Poslat všech {len(self.segments)} replik OpenAI s jednou instrukcí?\\n"
+            "Původní scénář se při úspěchu uloží do Output/scenario_history. "
+            "Časování a hlasy zůstanou beze změny. Nový text je nutné znovu potvrdit."
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        p["global_review_instruction"] = instruction
+        self._ai_revise_pending = True
+        self._guided_action = "rewrite_all"
+        self._start_worker("rewrite_all", p, segments=self._table_to_segments())
 
     def _guide_open_review(self):
         if not self._guide_ready or not self.segments:
@@ -2262,6 +2324,7 @@ class MainWindow(QMainWindow):
             "natural_voice_mode": self.natural_voice_mode.isChecked(),
             "adapt_czech_timing": self.adapt_czech_timing.isChecked(),
             "ai_directing": self.ai_directing.isChecked(),
+            "ai_polish_translation": self.guide_ai_polish.isChecked(),
             "max_tempo_factor": self.max_tempo_factor.value(),
             "cache_enabled": self.cache_enabled.isChecked(),
             "tts_provider": self.tts_provider.currentData() or "xtts",
@@ -2332,6 +2395,8 @@ class MainWindow(QMainWindow):
             if not p.get("cz_srt") and (p.get("en_vtt") or p.get("en_srt")) and not p.get("api_key"):
                 required.append(("OpenAI API key pro EN→CZ překlad", str(p.get("api_key") or "")))
 
+        if mode in {"prepare", "full"} and p.get("cz_srt") and p.get("ai_polish_translation") and not p.get("api_key"):
+            required.append(("OpenAI API key pro volitelné vylepšení CZ překladu", ""))
         if mode == "repair" and not p.get("api_key"):
             required.append(("OpenAI API key pro opravu časování", ""))
 
@@ -3061,12 +3126,30 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def _on_segments_updated(self, segments: object) -> None:
         if self.queue_current_index is None:
+            if self._ai_revise_pending:
+                from datetime import datetime as _dt
+                out = Path(self.output.text())
+                history = out / "scenario_history"
+                history.mkdir(parents=True, exist_ok=True)
+                previous = history / (
+                    "before_ai_revision_" + _dt.now().strftime("%Y%m%d_%H%M%S_%f") + ".json"
+                )
+                write_scenario(previous, self.video.text(), self._table_to_segments())
+                self._log(f"AI revize: předchozí scénář zálohován do {previous}")
             self._fill_table(list(segments))
+            if self._ai_revise_pending:
+                self._guide_draft_changed()
+                self._ai_revise_pending = False
 
     @Slot(object)
     def _on_finished(self, result: object) -> None:
         files = dict(result)
         utility = files.get("utility")
+        if utility == "scenario_ai_revised":
+            self._log("AI revize všech českých replik dokončena. Zkontrolujte texty a znovu potvrďte scénář.")
+            self.tabs.setCurrentWidget(self.script_tab)
+            self.progress.setValue(100)
+            return
         if utility == "scenario_review_ready":
             self._guide_review_digest = ""
             self._guide_review_status_update()
@@ -3153,6 +3236,7 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _on_failed(self, detail: str) -> None:
+        self._ai_revise_pending = False
         if self.worker is not None and self.worker.mode.startswith("xtts_"):
             self._xtts_error_active = True
             self.xtts_status.setText("chyba — podrobnosti v logu")
@@ -3178,6 +3262,7 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _on_cancelled(self, detail: str) -> None:
+        self._ai_revise_pending = False
         self._log(detail)
         if self.queue_current_index is not None:
             idx = self.queue_current_index
@@ -3244,6 +3329,7 @@ class MainWindow(QMainWindow):
             self.cloud_export_btn, self.cloud_import_btn, self.project_open_btn,
             self.guide_project_btn, self.guide_clip_btn, self.guide_prepare_btn,
             self.guide_review_btn, self.guide_approve_btn, self.guide_import_btn, self.guide_finish_btn, self.guide_voice,
+            self.guide_ai_polish, self.scenario_ai_revise_btn, self.scenario_ai_instruction,
             self.xtts_install_btn, self.xtts_test_btn, self.xtts_check_btn,
             self.add_profile_btn, self.edit_profile_btn, self.remove_profile_btn,
         ):
